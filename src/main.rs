@@ -1,73 +1,68 @@
+mod ai;
+mod auth;
+mod db;
 mod executor;
+mod models;
+mod scheduler;
+mod templates;
 
-use std::{net::SocketAddr, time::Duration};
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
 
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{get, post, put},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
+    routing::{delete, get, post, put},
     Json, Router,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
+use sqlx::{postgres::PgPoolOptions, PgPool};
 use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use tower_http::{
     cors::CorsLayer,
     services::{ServeDir, ServeFile},
 };
 use uuid::Uuid;
 
-use crate::executor::{execute_workflow, WorkflowConnection, WorkflowNode};
+use crate::{
+    auth::require_auth,
+    db::{decrypt_secret_json, encrypt_secret_json, init_schema_and_seed, mask_secret_json},
+    executor::{execute_and_record_workflow, ExecutionContext},
+    models::{
+        CredentialSummary, DataRecordRow, DataTableRow, ExecutionRow, LiveEvent, VariableRow,
+        WorkflowConnection, WorkflowNode, WorkflowRow,
+    },
+};
 
 #[derive(Clone)]
-struct AppState {
-    db: PgPool,
-    http: reqwest::Client,
+pub struct AppState {
+    pub db: PgPool,
+    pub http: reqwest::Client,
+    pub default_workspace_id: Uuid,
+    pub events_tx: broadcast::Sender<LiveEvent>,
 }
 
-#[derive(Debug, Serialize, FromRow)]
-struct WorkflowRow {
-    id: Uuid,
-    name: String,
-    nodes: Value,
-    connections: Value,
-    updated_at: String,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-struct ExecutionRow {
-    id: Uuid,
-    workflow_id: Uuid,
-    status: String,
-    output: Value,
-    created_at: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WorkflowPayload {
-    name: String,
-    nodes: Vec<WorkflowNode>,
-    #[serde(default)]
-    connections: Vec<WorkflowConnection>,
-}
-
-struct ApiError {
-    status: StatusCode,
-    message: String,
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
         }
     }
 
-    fn internal(err: impl std::fmt::Display) -> Self {
+    pub fn internal(err: impl std::fmt::Display) -> Self {
         eprintln!("[rust-flow] internal error: {err}");
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
     }
@@ -77,6 +72,67 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
         (self.status, Json(json!({ "error": self.message }))).into_response()
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowPayload {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tags: Value,
+    #[serde(default)]
+    active: bool,
+    nodes: Vec<WorkflowNode>,
+    #[serde(default)]
+    connections: Vec<WorkflowConnection>,
+    #[serde(default)]
+    settings: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct TogglePayload {
+    active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CredentialPayload {
+    name: String,
+    cred_type: String,
+    data: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct VariablePayload {
+    key: String,
+    value: String,
+    #[serde(default)]
+    is_secret: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct DataTablePayload {
+    name: String,
+    #[serde(default)]
+    columns: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct DataRowPayload {
+    data: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct EmitEventPayload {
+    event_name: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExecutionsQuery {
+    status: Option<String>,
+    workflow_id: Option<Uuid>,
 }
 
 #[tokio::main]
@@ -101,29 +157,104 @@ async fn main() {
             std::process::exit(1);
         });
 
-    init_schema(&db).await.unwrap_or_else(|err| {
+    let default_workspace_id = init_schema_and_seed(&db).await.unwrap_or_else(|err| {
         eprintln!("FATAL: Failed to initialize database schema: {err}");
         std::process::exit(1);
     });
 
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .pool_max_idle_per_host(2)
-        .user_agent("rust-flow/0.2")
+        .timeout(Duration::from_secs(25))
+        .pool_max_idle_per_host(4)
+        .user_agent("RustFlow/1.0")
         .build()
         .expect("Failed to build reqwest client");
 
-    let state = AppState { db, http };
+    let (events_tx, _) = broadcast::channel::<LiveEvent>(128);
+
+    let state = AppState {
+        db,
+        http,
+        default_workspace_id,
+        events_tx,
+    };
+
+    tokio::spawn(scheduler::run_scheduler_loop(state.clone()));
 
     let app = Router::new()
         .route("/health", get(health))
+        .route("/api/events", get(sse_events))
+        .route("/api/events/emit", post(emit_workspace_event))
+        // Auth, Users, Workspaces
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/users", get(auth::list_users).post(auth::create_user))
+        .route("/api/users/{id}/role", put(auth::update_user_role))
+        .route("/api/users/{id}", delete(auth::delete_user))
+        .route(
+            "/api/workspaces",
+            get(auth::list_workspaces).post(auth::create_workspace),
+        )
+        .route("/api/workspaces/{id}", put(auth::update_workspace))
+        // Dashboard
+        .route("/api/dashboard", get(dashboard_stats))
+        // Workflows
         .route("/api/workflows", get(list_workflows).post(create_workflow))
         .route(
             "/api/workflows/{id}",
             put(update_workflow).delete(delete_workflow),
         )
-        .route("/api/workflows/{id}/executions", get(list_executions))
-        .route("/webhook/{id}", post(trigger_webhook))
+        .route("/api/workflows/{id}/toggle", post(toggle_workflow))
+        .route("/api/workflows/{id}/execute", post(execute_workflow_manual))
+        .route("/api/workflows/{id}/executions", get(list_workflow_executions))
+        // Executions
+        .route("/api/executions", get(list_all_executions))
+        .route(
+            "/api/executions/{id}",
+            get(get_execution).delete(delete_execution),
+        )
+        .route("/api/executions/{id}/retry", post(retry_execution))
+        // Credentials
+        .route(
+            "/api/credentials",
+            get(list_credentials).post(create_credential),
+        )
+        .route(
+            "/api/credentials/{id}",
+            put(update_credential).delete(delete_credential),
+        )
+        // Variables
+        .route("/api/variables", get(list_variables).post(upsert_variable))
+        .route("/api/variables/{id}", delete(delete_variable))
+        // Data Tables
+        .route("/api/tables", get(list_tables).post(create_table))
+        .route("/api/tables/{id}", delete(delete_table))
+        .route(
+            "/api/tables/{id}/rows",
+            get(list_table_rows).post(insert_table_row),
+        )
+        .route(
+            "/api/tables/{id}/rows/{row_id}",
+            put(update_table_row).delete(delete_table_row),
+        )
+        // Templates
+        .route("/api/templates", get(list_templates))
+        .route("/api/templates/{id}/use", post(use_template))
+        // Webhooks (production & test)
+        .route(
+            "/webhook/{id}",
+            get(trigger_webhook_get)
+                .post(trigger_webhook_body)
+                .put(trigger_webhook_body),
+        )
+        .route(
+            "/webhook-test/{id}",
+            get(trigger_webhook_get)
+                .post(trigger_webhook_body)
+                .put(trigger_webhook_body),
+        )
+        // Static UI
         .route_service("/", ServeFile::new("web/index.html"))
         .fallback_service(ServeDir::new("web"))
         .layer(CorsLayer::permissive())
@@ -137,7 +268,7 @@ async fn main() {
             std::process::exit(1);
         });
 
-    println!("rust-flow listening on http://{addr}");
+    println!("RustFlow listening on http://{addr}");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -145,76 +276,123 @@ async fn main() {
         .expect("Server exited with error");
 
     state.db.close().await;
-    println!("rust-flow shut down cleanly.");
-}
-
-async fn init_schema(db: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS workflows (
-            id UUID PRIMARY KEY,
-            name TEXT NOT NULL,
-            nodes JSONB NOT NULL,
-            connections JSONB NOT NULL DEFAULT '[]'::jsonb,
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        ALTER TABLE workflows
-        ADD COLUMN IF NOT EXISTS connections JSONB NOT NULL DEFAULT '[]'::jsonb
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS executions (
-            id UUID PRIMARY KEY,
-            workflow_id UUID NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
-            status TEXT NOT NULL,
-            output JSONB NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    sqlx::query(
-        r#"
-        CREATE INDEX IF NOT EXISTS idx_executions_workflow_created
-            ON executions (workflow_id, created_at DESC)
-        "#,
-    )
-    .execute(db)
-    .await?;
-
-    Ok(())
+    println!("RustFlow shut down cleanly.");
 }
 
 async fn health() -> impl IntoResponse {
     (StatusCode::OK, Json(json!({ "status": "ok" })))
 }
 
-async fn list_workflows(State(state): State<AppState>) -> Result<Json<Vec<WorkflowRow>>, ApiError> {
+async fn sse_events(
+    State(state): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.events_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(ev) => {
+            let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
+            Some(Ok(Event::default().event("rustflow").data(data)))
+        }
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn dashboard_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+
+    let (total_workflows, active_workflows): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            COUNT(*),
+            COUNT(*) FILTER (WHERE active = TRUE)
+        FROM workflows
+        WHERE workspace_id = $1
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let (total_execs, success_execs, error_execs, avg_duration): (i64, i64, i64, Option<f64>) =
+        sqlx::query_as(
+            r#"
+            SELECT
+                COUNT(*),
+                COUNT(*) FILTER (WHERE status = 'success'),
+                COUNT(*) FILTER (WHERE status = 'error'),
+                AVG(duration_ms)::double precision
+            FROM executions
+            WHERE workspace_id = $1
+            "#,
+        )
+        .bind(ctx.workspace_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+
+    let (cred_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM credentials WHERE workspace_id = $1")
+            .bind(ctx.workspace_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+
+    let (table_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM data_tables WHERE workspace_id = $1")
+            .bind(ctx.workspace_id)
+            .fetch_one(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+
+    let recent_executions = sqlx::query_as::<_, ExecutionRow>(
+        r#"
+        SELECT
+            id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+        FROM executions
+        WHERE workspace_id = $1
+        ORDER BY created_at DESC
+        LIMIT 8
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(json!({
+        "total_workflows": total_workflows,
+        "active_workflows": active_workflows,
+        "total_executions": total_execs,
+        "success_executions": success_execs,
+        "error_executions": error_execs,
+        "avg_duration_ms": avg_duration.unwrap_or(0.0).round(),
+        "credentials_count": cred_count,
+        "tables_count": table_count,
+        "recent_executions": recent_executions,
+    })))
+}
+
+async fn list_workflows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<WorkflowRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
     let rows = sqlx::query_as::<_, WorkflowRow>(
         r#"
         SELECT
-            id,
-            name,
-            nodes,
-            connections,
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         FROM workflows
+        WHERE workspace_id = $1
         ORDER BY updated_at DESC
         "#,
     )
+    .bind(ctx.workspace_id)
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -224,8 +402,14 @@ async fn list_workflows(State(state): State<AppState>) -> Result<Json<Vec<Workfl
 
 async fn create_workflow(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<WorkflowPayload>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
     let name = payload.name.trim();
     if name.is_empty() {
         return Err(ApiError::new(
@@ -235,26 +419,38 @@ async fn create_workflow(
     }
 
     let id = Uuid::new_v4();
+    let tags = if payload.tags.is_array() {
+        payload.tags
+    } else {
+        json!([])
+    };
+    let settings = if payload.settings.is_object() {
+        payload.settings
+    } else {
+        json!({})
+    };
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
     let connections_json =
         serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
 
     let created = sqlx::query_as::<_, WorkflowRow>(
         r#"
-        INSERT INTO workflows (id, name, nodes, connections, updated_at)
-        VALUES ($1, $2, $3, $4, NOW())
+        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
         RETURNING
-            id,
-            name,
-            nodes,
-            connections,
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
     .bind(id)
+    .bind(ctx.workspace_id)
     .bind(name)
+    .bind(payload.description.trim())
+    .bind(tags)
+    .bind(payload.active)
     .bind(nodes_json)
     .bind(connections_json)
+    .bind(settings)
     .fetch_one(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -264,9 +460,15 @@ async fn create_workflow(
 
 async fn update_workflow(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(payload): Json<WorkflowPayload>,
 ) -> Result<Json<WorkflowRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
     let name = payload.name.trim();
     if name.is_empty() {
         return Err(ApiError::new(
@@ -275,6 +477,16 @@ async fn update_workflow(
         ));
     }
 
+    let tags = if payload.tags.is_array() {
+        payload.tags
+    } else {
+        json!([])
+    };
+    let settings = if payload.settings.is_object() {
+        payload.settings
+    } else {
+        json!({})
+    };
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
     let connections_json =
         serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
@@ -282,20 +494,54 @@ async fn update_workflow(
     let updated = sqlx::query_as::<_, WorkflowRow>(
         r#"
         UPDATE workflows
-        SET name = $2, nodes = $3, connections = $4, updated_at = NOW()
-        WHERE id = $1
+        SET name = $3, description = $4, tags = $5, active = $6, nodes = $7, connections = $8, settings = $9, updated_at = NOW()
+        WHERE id = $1 AND workspace_id = $2
         RETURNING
-            id,
-            name,
-            nodes,
-            connections,
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
     .bind(id)
+    .bind(ctx.workspace_id)
     .bind(name)
+    .bind(payload.description.trim())
+    .bind(tags)
+    .bind(payload.active)
     .bind(nodes_json)
     .bind(connections_json)
+    .bind(settings)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"))?;
+
+    Ok(Json(updated))
+}
+
+async fn toggle_workflow(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<TogglePayload>,
+) -> Result<Json<WorkflowRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let updated = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        UPDATE workflows
+        SET active = $3, updated_at = NOW()
+        WHERE id = $1 AND workspace_id = $2
+        RETURNING
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(req.active)
     .fetch_optional(&state.db)
     .await
     .map_err(ApiError::internal)?
@@ -306,10 +552,17 @@ async fn update_workflow(
 
 async fn delete_workflow(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let result = sqlx::query("DELETE FROM workflows WHERE id = $1")
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let result = sqlx::query("DELETE FROM workflows WHERE id = $1 AND workspace_id = $2")
         .bind(id)
+        .bind(ctx.workspace_id)
         .execute(&state.db)
         .await
         .map_err(ApiError::internal)?;
@@ -321,15 +574,140 @@ async fn delete_workflow(
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
-async fn list_executions(
+async fn execute_workflow_manual(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let input_payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")))?
+    };
+
+    run_workflow_by_id(&state, id, Some(ctx.workspace_id), input_payload, "manual", 0).await
+}
+
+async fn trigger_webhook_get(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(params): Query<Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    run_workflow_by_id(&state, id, None, params, "webhook", 0).await
+}
+
+async fn trigger_webhook_body(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let input_payload: Value = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")))?
+    };
+    run_workflow_by_id(&state, id, None, input_payload, "webhook", 0).await
+}
+
+async fn run_workflow_by_id(
+    state: &AppState,
+    workflow_id: Uuid,
+    expected_workspace: Option<Uuid>,
+    input_payload: Value,
+    trigger_mode: &str,
+    retry_count: i32,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let row = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        SELECT
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        FROM workflows
+        WHERE id = $1
+        "#,
+    )
+    .bind(workflow_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"))?;
+
+    let ws_id = row.workspace_id.unwrap_or(state.default_workspace_id);
+    if let Some(expected) = expected_workspace {
+        if ws_id != expected {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"));
+        }
+    }
+
+    let nodes: Vec<WorkflowNode> = serde_json::from_value(row.nodes)
+        .map_err(|e| ApiError::internal(format!("Stored workflow nodes are invalid: {e}")))?;
+    let connections: Vec<WorkflowConnection> = serde_json::from_value(row.connections)
+        .map_err(|e| ApiError::internal(format!("Stored workflow connections are invalid: {e}")))?;
+
+    let exec_ctx = ExecutionContext {
+        db: state.db.clone(),
+        http: state.http.clone(),
+        workspace_id: ws_id,
+        workflow_id,
+        events_tx: state.events_tx.clone(),
+    };
+
+    let (execution_id, summary, duration_ms) = execute_and_record_workflow(
+        &exec_ctx,
+        &nodes,
+        &connections,
+        input_payload,
+        trigger_mode,
+        retry_count,
+    )
+    .await
+    .map_err(ApiError::internal)?;
+
+    let http_status = if summary.status == "success" {
+        StatusCode::OK
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+
+    Ok((
+        http_status,
+        Json(json!({
+            "execution_id": execution_id,
+            "workflow_id": workflow_id,
+            "trigger_mode": trigger_mode,
+            "status": summary.status,
+            "duration_ms": duration_ms,
+            "stopped_early": summary.stopped_early,
+            "stopped_at": summary.stopped_at,
+            "error": summary.error,
+            "output": summary.final_output,
+            "steps": summary.steps,
+            "logs": summary.logs,
+        })),
+    ))
+}
+
+async fn list_workflow_executions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
 ) -> Result<Json<Vec<ExecutionRow>>, ApiError> {
-    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM workflows WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(ApiError::internal)?;
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let exists: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM workflows WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
 
     if exists.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"));
@@ -338,10 +716,7 @@ async fn list_executions(
     let rows = sqlx::query_as::<_, ExecutionRow>(
         r#"
         SELECT
-            id,
-            workflow_id,
-            status,
-            output,
+            id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
         FROM executions
         WHERE workflow_id = $1
@@ -357,78 +732,692 @@ async fn list_executions(
     Ok(Json(rows))
 }
 
-async fn trigger_webhook(
+async fn list_all_executions(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    body: Bytes,
-) -> Result<impl IntoResponse, ApiError> {
-    let row = sqlx::query_as::<_, WorkflowRow>(
+    headers: HeaderMap,
+    Query(q): Query<ExecutionsQuery>,
+) -> Result<Json<Vec<ExecutionRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let rows = sqlx::query_as::<_, ExecutionRow>(
         r#"
         SELECT
-            id,
-            name,
-            nodes,
-            connections,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
-        FROM workflows
-        WHERE id = $1
+            id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+        FROM executions
+        WHERE workspace_id = $1
+          AND ($2::text IS NULL OR status = $2)
+          AND ($3::uuid IS NULL OR workflow_id = $3)
+        ORDER BY created_at DESC
+        LIMIT 50
         "#,
     )
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"))?;
-
-    let input_payload: Value = if body.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&body)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {e}")))?
-    };
-
-    let nodes: Vec<WorkflowNode> = serde_json::from_value(row.nodes)
-        .map_err(|e| ApiError::internal(format!("Stored workflow nodes are invalid: {e}")))?;
-    let connections: Vec<WorkflowConnection> = serde_json::from_value(row.connections)
-        .map_err(|e| ApiError::internal(format!("Stored workflow connections are invalid: {e}")))?;
-
-    let summary = execute_workflow(&state.http, &nodes, &connections, input_payload).await;
-    let execution_id = Uuid::new_v4();
-    let stored_output = serde_json::to_value(&summary).map_err(ApiError::internal)?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO executions (id, workflow_id, status, output, created_at)
-        VALUES ($1, $2, $3, $4, NOW())
-        "#,
-    )
-    .bind(execution_id)
-    .bind(id)
-    .bind(&summary.status)
-    .bind(&stored_output)
-    .execute(&state.db)
+    .bind(ctx.workspace_id)
+    .bind(q.status.filter(|s| !s.is_empty() && s != "all"))
+    .bind(q.workflow_id)
+    .fetch_all(&state.db)
     .await
     .map_err(ApiError::internal)?;
 
-    let http_status = if summary.status == "success" {
-        StatusCode::OK
-    } else {
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
+    Ok(Json(rows))
+}
+
+async fn get_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ExecutionRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let row = sqlx::query_as::<_, ExecutionRow>(
+        r#"
+        SELECT
+            id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+        FROM executions
+        WHERE id = $1 AND workspace_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Execution not found"))?;
+
+    Ok(Json(row))
+}
+
+async fn retry_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let prev = sqlx::query_as::<_, ExecutionRow>(
+        r#"
+        SELECT
+            id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
+        FROM executions
+        WHERE id = $1 AND workspace_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Execution not found"))?;
+
+    let trigger_input = prev
+        .output
+        .get("trigger_input")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    run_workflow_by_id(
+        &state,
+        prev.workflow_id,
+        Some(ctx.workspace_id),
+        trigger_input,
+        "retry",
+        prev.retry_count + 1,
+    )
+    .await
+}
+
+async fn delete_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let res = sqlx::query("DELETE FROM executions WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Execution not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_credentials(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CredentialSummary>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let rows: Vec<(Uuid, Uuid, String, String, String, String)> = sqlx::query_as(
+        r#"
+        SELECT
+            id, workspace_id, name, cred_type, encrypted_data,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        FROM credentials
+        WHERE workspace_id = $1
+        ORDER BY updated_at DESC
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let summaries = rows
+        .into_iter()
+        .map(|(id, workspace_id, name, cred_type, enc, updated_at)| {
+            let masked = decrypt_secret_json(&enc)
+                .map(|v| mask_secret_json(&v))
+                .unwrap_or_else(|_| json!({}));
+            CredentialSummary {
+                id,
+                workspace_id,
+                name,
+                cred_type,
+                fields_masked: masked,
+                updated_at,
+            }
+        })
+        .collect();
+
+    Ok(Json(summaries))
+}
+
+async fn create_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CredentialPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    if req.name.trim().is_empty() || !req.data.is_object() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Credential name and JSON object data are required",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let enc = encrypt_secret_json(&req.data).map_err(ApiError::internal)?;
+    let masked = mask_secret_json(&req.data);
+
+    let (updated_at,): (String,) = sqlx::query_as(
+        r#"
+        INSERT INTO credentials (id, workspace_id, name, cred_type, encrypted_data, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(req.name.trim())
+    .bind(req.cred_type.trim())
+    .bind(enc)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
 
     Ok((
-        http_status,
-        Json(json!({
-            "execution_id": execution_id,
-            "workflow_id": id,
-            "status": summary.status,
-            "stopped_early": summary.stopped_early,
-            "stopped_at": summary.stopped_at,
-            "error": summary.error,
-            "output": summary.final_output,
-            "steps": summary.steps,
-        })),
+        StatusCode::CREATED,
+        Json(CredentialSummary {
+            id,
+            workspace_id: ctx.workspace_id,
+            name: req.name.trim().to_string(),
+            cred_type: req.cred_type.trim().to_string(),
+            fields_masked: masked,
+            updated_at,
+        }),
     ))
+}
+
+async fn update_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<CredentialPayload>,
+) -> Result<Json<CredentialSummary>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let enc = encrypt_secret_json(&req.data).map_err(ApiError::internal)?;
+    let masked = mask_secret_json(&req.data);
+
+    let updated: Option<(String,)> = sqlx::query_as(
+        r#"
+        UPDATE credentials
+        SET name = $3, cred_type = $4, encrypted_data = $5, updated_at = NOW()
+        WHERE id = $1 AND workspace_id = $2
+        RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(req.name.trim())
+    .bind(req.cred_type.trim())
+    .bind(enc)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let (updated_at,) =
+        updated.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Credential not found"))?;
+
+    Ok(Json(CredentialSummary {
+        id,
+        workspace_id: ctx.workspace_id,
+        name: req.name.trim().to_string(),
+        cred_type: req.cred_type.trim().to_string(),
+        fields_masked: masked,
+        updated_at,
+    }))
+}
+
+async fn delete_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let res = sqlx::query("DELETE FROM credentials WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Credential not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_variables(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<VariableRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let mut rows = sqlx::query_as::<_, VariableRow>(
+        r#"
+        SELECT
+            id, workspace_id, key, value, is_secret,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        FROM variables
+        WHERE workspace_id = $1
+        ORDER BY key ASC
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    for r in &mut rows {
+        if r.is_secret {
+            r.value = "••••••••".to_string();
+        }
+    }
+    Ok(Json(rows))
+}
+
+async fn upsert_variable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<VariablePayload>,
+) -> Result<Json<VariableRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let key = req.key.trim();
+    if key.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Variable key cannot be empty",
+        ));
+    }
+
+    let id = Uuid::new_v4();
+    let mut row = sqlx::query_as::<_, VariableRow>(
+        r#"
+        INSERT INTO variables (id, workspace_id, key, value, is_secret, updated_at)
+        VALUES ($1, $2, $3, $4, $5, NOW())
+        ON CONFLICT (workspace_id, key)
+        DO UPDATE SET value = EXCLUDED.value, is_secret = EXCLUDED.is_secret, updated_at = NOW()
+        RETURNING
+            id, workspace_id, key, value, is_secret,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(key)
+    .bind(&req.value)
+    .bind(req.is_secret)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    if row.is_secret {
+        row.value = "••••••••".to_string();
+    }
+    Ok(Json(row))
+}
+
+async fn delete_variable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let res = sqlx::query("DELETE FROM variables WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Variable not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_tables(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<DataTableRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let rows = sqlx::query_as::<_, DataTableRow>(
+        r#"
+        SELECT
+            id, workspace_id, name, columns,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM data_tables
+        WHERE workspace_id = $1
+        ORDER BY created_at DESC
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(rows))
+}
+
+async fn create_table(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DataTablePayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Table name cannot be empty",
+        ));
+    }
+    let cols = if req.columns.is_array() {
+        req.columns
+    } else {
+        json!(["name", "status"])
+    };
+    let id = Uuid::new_v4();
+    let created = sqlx::query_as::<_, DataTableRow>(
+        r#"
+        INSERT INTO data_tables (id, workspace_id, name, columns)
+        VALUES ($1, $2, $3, $4)
+        RETURNING
+            id, workspace_id, name, columns,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(name)
+    .bind(cols)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| ApiError::new(StatusCode::CONFLICT, format!("Could not create table: {e}")))?;
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn delete_table(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let res = sqlx::query("DELETE FROM data_tables WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(ctx.workspace_id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Table not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_table_rows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<DataRecordRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let owned: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM data_tables WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+    if owned.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Table not found"));
+    }
+
+    let rows = sqlx::query_as::<_, DataRecordRow>(
+        r#"
+        SELECT
+            id, table_id, data,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        FROM data_rows
+        WHERE table_id = $1
+        ORDER BY created_at DESC
+        LIMIT 200
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(rows))
+}
+
+async fn insert_table_row(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(req): Json<DataRowPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let owned: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM data_tables WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+    if owned.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Table not found"));
+    }
+
+    let row_id = Uuid::new_v4();
+    let created = sqlx::query_as::<_, DataRecordRow>(
+        r#"
+        INSERT INTO data_rows (id, table_id, data)
+        VALUES ($1, $2, $3)
+        RETURNING
+            id, table_id, data,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        "#,
+    )
+    .bind(row_id)
+    .bind(id)
+    .bind(req.data)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_table_row(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((table_id, row_id)): Path<(Uuid, Uuid)>,
+    Json(req): Json<DataRowPayload>,
+) -> Result<Json<DataRecordRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let updated = sqlx::query_as::<_, DataRecordRow>(
+        r#"
+        UPDATE data_rows r
+        SET data = $3, updated_at = NOW()
+        FROM data_tables t
+        WHERE r.id = $1 AND r.table_id = $2 AND t.id = r.table_id AND t.workspace_id = $4
+        RETURNING
+            r.id, r.table_id, r.data,
+            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+            to_char(r.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        "#,
+    )
+    .bind(row_id)
+    .bind(table_id)
+    .bind(req.data)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Row not found"))?;
+
+    Ok(Json(updated))
+}
+
+async fn delete_table_row(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((table_id, row_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let res = sqlx::query(
+        r#"
+        DELETE FROM data_rows r
+        USING data_tables t
+        WHERE r.id = $1 AND r.table_id = $2 AND t.id = r.table_id AND t.workspace_id = $3
+        "#,
+    )
+    .bind(row_id)
+    .bind(table_id)
+    .bind(ctx.workspace_id)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Row not found"));
+    }
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn list_templates() -> Json<Vec<templates::WorkflowTemplate>> {
+    Json(templates::builtin_templates())
+}
+
+async fn use_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let tpl = templates::builtin_templates()
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Template not found"))?;
+
+    let wf_id = Uuid::new_v4();
+    let tags = json!(tpl.tags);
+    let created = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, updated_at)
+        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, '{}'::jsonb, NOW())
+        RETURNING
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        "#,
+    )
+    .bind(wf_id)
+    .bind(ctx.workspace_id)
+    .bind(tpl.name)
+    .bind(tpl.description)
+    .bind(tags)
+    .bind(tpl.nodes)
+    .bind(tpl.connections)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn emit_workspace_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<EmitEventPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let event_name = req.event_name.trim().to_string();
+    let rows: Vec<(Uuid, Value, Value)> = sqlx::query_as(
+        "SELECT id, nodes, connections FROM workflows WHERE workspace_id = $1 AND active = TRUE",
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let mut triggered = 0usize;
+    for (wf_id, nodes_val, conns_val) in rows {
+        let Ok(nodes) = serde_json::from_value::<Vec<WorkflowNode>>(nodes_val) else {
+            continue;
+        };
+        let Ok(conns) = serde_json::from_value::<Vec<WorkflowConnection>>(conns_val) else {
+            continue;
+        };
+        let listens = nodes.iter().any(|n| {
+            !n.disabled
+                && n.node_type == models::NodeType::EventTrigger
+                && n.config.get("event_name").and_then(Value::as_str) == Some(event_name.as_str())
+        });
+        if listens {
+            triggered += 1;
+            let exec_ctx = ExecutionContext {
+                db: state.db.clone(),
+                http: state.http.clone(),
+                workspace_id: ctx.workspace_id,
+                workflow_id: wf_id,
+                events_tx: state.events_tx.clone(),
+            };
+            let payload = json!({ "event": event_name, "data": req.payload });
+            tokio::spawn(async move {
+                let _ = execute_and_record_workflow(&exec_ctx, &nodes, &conns, payload, "event", 0)
+                    .await;
+            });
+        }
+    }
+
+    Ok(Json(json!({ "event": event_name, "triggered_workflows": triggered })))
 }
 
 async fn shutdown_signal() {

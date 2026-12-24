@@ -1274,11 +1274,15 @@ name = "rust-flow"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hex",
+ "hmac",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
+ "tokio-stream",
  "tower-http",
  "uuid",
 ]
@@ -1841,6 +1845,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

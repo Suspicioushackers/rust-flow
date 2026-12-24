@@ -1,0 +1,2268 @@
+(() => {
+  "use strict";
+
+  const NODE_DEFS = {
+    webhook_trigger: { cat: "Trigger", glyph: "WHK", label: "Webhook Trigger", desc: "Receive HTTP GET/POST/PUT", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    schedule_trigger: { cat: "Trigger", glyph: "SCH", label: "Schedule Trigger", desc: "Run on interval when active", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ interval_seconds: 60 }) },
+    manual_trigger: { cat: "Trigger", glyph: "MAN", label: "Manual Trigger", desc: "Start manually in editor", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    event_trigger: { cat: "Trigger", glyph: "EVT", label: "Event Trigger", desc: "Listen for workspace events", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "api_down" }) },
+
+    if_condition: { cat: "Flow", glyph: "IF", label: "IF Condition", desc: "Route True / False branches", hasInput: true, outputs: [{ id: "true", label: "TRUE" }, { id: "false", label: "FALSE" }], defaultConfig: () => ({ field: "user.plan", operator: "equals", value: "pro" }) },
+    switch: { cat: "Flow", glyph: "SW", label: "Switch", desc: "Route multiple cases", hasInput: true, outputs: null, defaultConfig: () => ({ field: "event", cases: [{ value: "signup" }, { value: "upgrade" }] }) },
+    loop_items: { cat: "Flow", glyph: "LOOP", label: "Loop Over Items", desc: "Split array & iterate batches", hasInput: true, outputs: [{ id: "loop", label: "LOOP" }, { id: "done", label: "DONE" }], defaultConfig: () => ({ items_path: "items", batch_size: 1 }) },
+    merge: { cat: "Flow", glyph: "MRG", label: "Merge", desc: "Combine incoming branches", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    delay: { cat: "Flow", glyph: "WAIT", label: "Wait / Delay", desc: "Pause execution (max 10s)", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ ms: 500 }) },
+
+    http_request: { cat: "Core", glyph: "HTTP", label: "HTTP Request", desc: "Call any REST API", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ method: "GET", url: "https://httpbin.org/anything?user={{user.name}}", headers: {}, body: null }) },
+    set_json: { cat: "Core", glyph: "SET", label: "Edit Fields (Set)", desc: "Set or merge JSON fields", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ mode: "merge", fields: { processed: true, trace_id: "{{$uuid}}" } }) },
+    code_transform: { cat: "Core", glyph: "MAP", label: "JSON Transform", desc: "Pick, omit, filter, or template", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ operation: "pick", keys: ["user", "event"] }) },
+    webhook_forward: { cat: "Core", glyph: "FWD", label: "Webhook Forward", desc: "POST payload to target URL", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ url: "https://httpbin.org/post", headers: {} }) },
+    emit_event: { cat: "Core", glyph: "EMIT", label: "Emit Event", desc: "Trigger event-listening flows", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "order_created" }) },
+    log: { cat: "Core", glyph: "LOG", label: "Console Log", desc: "Log payload to stdout & trace", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ message: "Audit log" }) },
+
+    data_table: { cat: "Data", glyph: "TBL", label: "Data Table", desc: "Insert, find, list, delete rows", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ table_name: "events", operation: "insert", row: { user: "{{user.name}}", event: "{{event}}" }, limit: 20 }) },
+
+    ai_agent: { cat: "AI", glyph: "AGT", label: "AI Agent", desc: "Tool-calling LLM + DB memory", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "You are a helpful RustFlow assistant.", prompt: "{{message}}", session_key: "{{session_id}}", memory_window: 10, temperature: 0.2, tools: ["calculator", "current_time", "data_table_lookup", "data_table_insert"] }) },
+    llm_chat: { cat: "AI", glyph: "LLM", label: "LLM Chat Model", desc: "OpenAI, Anthropic, Gemini, Ollama", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "Be concise.", prompt: "{{message}}", temperature: 0.2 }) },
+  };
+
+  const CRED_SCHEMAS = {
+    http_bearer: [{ key: "token", label: "Bearer Token", secret: true }],
+    http_basic: [{ key: "username", label: "Username" }, { key: "password", label: "Password", secret: true }],
+    api_key: [{ key: "headerName", label: "Header Name", placeholder: "x-api-key" }, { key: "apiKey", label: "API Key", secret: true }],
+    openai: [{ key: "apiKey", label: "OpenAI API Key", secret: true }, { key: "baseUrl", label: "Base URL (optional)", placeholder: "https://api.openai.com/v1" }],
+    anthropic: [{ key: "apiKey", label: "Anthropic API Key", secret: true }, { key: "baseUrl", label: "Base URL (optional)" }],
+    gemini: [{ key: "apiKey", label: "Gemini API Key", secret: true }],
+    ollama: [{ key: "baseUrl", label: "Ollama Base URL", placeholder: "http://localhost:11434/v1" }],
+    webhook_secret: [{ key: "headerName", label: "Header Name", placeholder: "x-webhook-secret" }, { key: "secret", label: "Secret", secret: true }],
+  };
+
+  const state = {
+    user: null,
+    effectiveRole: "viewer",
+    workspaces: [],
+    workspaceId: localStorage.getItem("rf_workspace_id") || null,
+    view: "dashboard",
+    workflows: [],
+    credentials: [],
+    variables: [],
+    tables: [],
+    selectedTableId: null,
+    tableRows: [],
+    templates: [],
+    users: [],
+    executions: [],
+    selectedExecId: null,
+    // Editor state
+    editor: {
+      id: null,
+      name: "Untitled Workflow",
+      description: "",
+      tags: [],
+      active: false,
+      nodes: [],
+      connections: [],
+      settings: {},
+      dirty: false,
+      selectedNodeId: null,
+      selectedWireId: null,
+      modalNodeId: null,
+      modalSubtab: "params",
+      panX: 40,
+      panY: 40,
+      zoom: 1,
+      wireDraft: null,
+      pendingConnect: null, // { from, from_port } or { insertEdgeId }
+      activeRun: null,
+      liveNodeStates: new Map(),
+      runHistory: [],
+      undoStack: [],
+      redoStack: [],
+    },
+    libCategory: "All",
+    libSearch: "",
+    authMode: "login",
+    sse: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function genId(prefix) {
+    return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  let toastTimer = null;
+  function toast(msg, isError = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = isError ? "toast show error" : "toast show";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.className = "toast"; }, 3200);
+  }
+
+  async function api(url, opts = {}) {
+    const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    if (state.workspaceId) headers["X-Workspace-Id"] = state.workspaceId;
+    const res = await fetch(url, { ...opts, headers, credentials: "same-origin" });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+    if (res.status === 401 && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/register")) {
+      showAuthOverlay();
+      throw new Error("Authentication required");
+    }
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  // ---------------- AUTH & SESSION ----------------
+  function showAuthOverlay() {
+    $("authOverlay").classList.remove("hidden");
+  }
+
+  function hideAuthOverlay() {
+    $("authOverlay").classList.add("hidden");
+  }
+
+  async function bootstrapSession() {
+    try {
+      const me = await api("/api/auth/me");
+      state.user = me.user;
+      state.workspaceId = me.workspace_id;
+      state.effectiveRole = me.effective_role;
+      state.workspaces = me.workspaces || [];
+      localStorage.setItem("rf_workspace_id", state.workspaceId);
+      hideAuthOverlay();
+      renderSidebarUser();
+      connectSSE();
+      await loadAllWorkspaceData();
+    } catch {
+      showAuthOverlay();
+    }
+  }
+
+  function renderSidebarUser() {
+    if (!state.user) return;
+    const initials = (state.user.name || state.user.email || "U")
+      .split(/\s+/)
+      .map((s) => s[0])
+      .join("")
+      .slice(0, 2)
+      .toUpperCase();
+    $("userAvatar").textContent = initials || "U";
+    $("userNameLabel").textContent = state.user.name || state.user.email;
+    $("userRoleLabel").textContent = state.effectiveRole;
+
+    const wsSel = $("workspaceSelect");
+    wsSel.innerHTML = state.workspaces
+      .map((w) => `<option value="${esc(w.id)}" ${w.id === state.workspaceId ? "selected" : ""}>${esc(w.name)}</option>`)
+      .join("");
+  }
+
+  async function loadAllWorkspaceData() {
+    const [wfs, creds] = await Promise.all([
+      api("/api/workflows"),
+      api("/api/credentials"),
+    ]);
+    state.workflows = wfs;
+    state.credentials = creds;
+    await switchView(state.view);
+  }
+
+  function connectSSE() {
+    if (state.sse) state.sse.close();
+    const es = new EventSource("/api/events");
+    es.onopen = () => {
+      $("sseDot").classList.add("connected");
+      $("sseLabel").textContent = "Live connected";
+    };
+    es.onerror = () => {
+      $("sseDot").classList.remove("connected");
+      $("sseLabel").textContent = "Reconnecting...";
+    };
+    es.addEventListener("rustflow", (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        handleLiveEvent(msg);
+      } catch { /* ignore */ }
+    });
+    state.sse = es;
+  }
+
+  function handleLiveEvent(msg) {
+    if (state.view === "editor" && msg.workflow_id === state.editor.id) {
+      if (msg.type === "execution_started") {
+        state.editor.liveNodeStates.clear();
+        renderEditorNodes();
+      } else if (msg.type === "node_started" && msg.node_id) {
+        state.editor.liveNodeStates.set(msg.node_id, { status: "running", duration_ms: 0 });
+        renderEditorNodes();
+      } else if (msg.type === "node_finished" && msg.node_id && msg.step) {
+        state.editor.liveNodeStates.set(msg.node_id, msg.step);
+        renderEditorNodes();
+      } else if (msg.type === "execution_finished") {
+        loadEditorRunHistory();
+      }
+    }
+    if (state.view === "dashboard" && msg.type === "execution_finished") {
+      loadDashboard();
+    }
+    if (state.view === "executions" && msg.type === "execution_finished") {
+      loadGlobalExecutions();
+    }
+  }
+
+  // ---------------- NAVIGATION ----------------
+  async function switchView(viewName) {
+    state.view = viewName;
+    document.querySelectorAll(".nav-item").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === viewName);
+    });
+    document.querySelectorAll(".page-view, .editor-view").forEach((s) => s.classList.remove("active"));
+    const target = $(`view-${viewName}`);
+    if (target) target.classList.add("active");
+
+    if (viewName === "dashboard") await loadDashboard();
+    else if (viewName === "workflows") await loadWorkflowsView();
+    else if (viewName === "executions") await loadGlobalExecutions();
+    else if (viewName === "credentials") await loadCredentialsView();
+    else if (viewName === "variables") await loadVariablesView();
+    else if (viewName === "tables") await loadTablesView();
+    else if (viewName === "templates") await loadTemplatesView();
+    else if (viewName === "settings") await loadSettingsView();
+    else if (viewName === "editor") {
+      renderEditorAll();
+      setTimeout(fitView, 20);
+    }
+  }
+
+  // ---------------- DASHBOARD ----------------
+  async function loadDashboard() {
+    const [stats, wfs] = await Promise.all([api("/api/dashboard"), api("/api/workflows")]);
+    state.workflows = wfs;
+    const ws = state.workspaces.find((w) => w.id === state.workspaceId);
+    $("dashboardWsSubtitle").textContent = `Workspace: ${ws?.name || "Default"} · Role: ${state.effectiveRole}`;
+
+    const total = stats.total_executions || 0;
+    const rate = total ? Math.round(((stats.success_executions || 0) / total) * 100) : 100;
+
+    $("dashboardKpis").innerHTML = `
+      <div class="kpi-card"><div class="kpi-label">Active Workflows</div><div class="kpi-val">${stats.active_workflows} / ${stats.total_workflows}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Total Executions</div><div class="kpi-val">${total}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Success Rate</div><div class="kpi-val">${rate}%</div></div>
+      <div class="kpi-card"><div class="kpi-label">Avg Latency</div><div class="kpi-val">${stats.avg_duration_ms} ms</div></div>
+      <div class="kpi-card"><div class="kpi-label">Credentials / Tables</div><div class="kpi-val">${stats.credentials_count} / ${stats.tables_count}</div></div>
+    `;
+
+    $("dashWorkflowsList").innerHTML = wfs.length
+      ? `<table class="data-table"><thead><tr><th>Name</th><th>Status</th><th>Nodes</th></tr></thead><tbody>
+          ${wfs.slice(0, 6).map((w) => `
+            <tr style="cursor:pointer" data-open-wf="${esc(w.id)}">
+              <td><strong>${esc(w.name)}</strong></td>
+              <td><span class="badge ${w.active ? "badge-ok" : "badge-muted"}">${w.active ? "Active" : "Inactive"}</span></td>
+              <td>${Array.isArray(w.nodes) ? w.nodes.length : 0}</td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No workflows yet. Create one or pick a template.</div>`;
+
+    $("dashWorkflowsList").querySelectorAll("[data-open-wf]").forEach((tr) => {
+      tr.addEventListener("click", () => openWorkflowInEditor(tr.dataset.openWf));
+    });
+
+    const wfNames = new Map(wfs.map((w) => [w.id, w.name]));
+    const rec = stats.recent_executions || [];
+    $("dashExecutionsList").innerHTML = rec.length
+      ? `<table class="data-table"><thead><tr><th>Workflow</th><th>Trigger</th><th>Status</th><th>Duration</th></tr></thead><tbody>
+          ${rec.map((ex) => `
+            <tr style="cursor:pointer" data-open-exec="${esc(ex.id)}">
+              <td>${esc(wfNames.get(ex.workflow_id) || ex.workflow_id.slice(0, 8))}</td>
+              <td><span class="badge badge-muted">${esc(ex.trigger_mode)}</span></td>
+              <td><span class="badge badge-${esc(ex.status)}">${esc(ex.status)}</span></td>
+              <td>${ex.duration_ms}ms</td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No executions yet.</div>`;
+
+    $("dashExecutionsList").querySelectorAll("[data-open-exec]").forEach((tr) => {
+      tr.addEventListener("click", async () => {
+        state.selectedExecId = tr.dataset.openExec;
+        await switchView("executions");
+      });
+    });
+  }
+
+  // ---------------- WORKFLOWS LIST ----------------
+  async function loadWorkflowsView() {
+    state.workflows = await api("/api/workflows");
+    renderWorkflowsTable();
+  }
+
+  function renderWorkflowsTable() {
+    const q = ($("wfSearchInput").value || "").trim().toLowerCase();
+    const filter = $("wfFilterStatus").value;
+    const rows = state.workflows.filter((w) => {
+      if (filter === "active" && !w.active) return false;
+      if (filter === "inactive" && w.active) return false;
+      if (!q) return true;
+      const tags = Array.isArray(w.tags) ? w.tags.join(" ").toLowerCase() : "";
+      return w.name.toLowerCase().includes(q) || tags.includes(q);
+    });
+
+    if (!rows.length) {
+      $("workflowsTableWrap").innerHTML = `<div class="empty-state">No workflows match your filter.</div>`;
+      return;
+    }
+
+    $("workflowsTableWrap").innerHTML = `
+      <table class="data-table">
+        <thead><tr><th>Name</th><th>Tags</th><th>Active</th><th>Nodes</th><th>Updated</th><th>Actions</th></tr></thead>
+        <tbody>
+          ${rows.map((w) => {
+            const tags = Array.isArray(w.tags) ? w.tags : [];
+            return `
+              <tr>
+                <td><strong style="cursor:pointer;color:var(--blue)" data-edit-wf="${esc(w.id)}">${esc(w.name)}</strong></td>
+                <td>${tags.map((t) => `<span class="badge badge-muted">${esc(t)}</span>`).join(" ")}</td>
+                <td>
+                  <label class="active-switch">
+                    <input type="checkbox" data-toggle-wf="${esc(w.id)}" ${w.active ? "checked" : ""} />
+                    <span class="switch-track"></span>
+                  </label>
+                </td>
+                <td>${Array.isArray(w.nodes) ? w.nodes.length : 0}</td>
+                <td class="muted-sm">${esc(w.updated_at)}</td>
+                <td style="display:flex;gap:6px;">
+                  <button class="btn btn-sm" data-edit-wf="${esc(w.id)}" type="button">Edit</button>
+                  <button class="btn btn-sm" data-dup-wf="${esc(w.id)}" type="button">Duplicate</button>
+                  <button class="btn btn-sm btn-danger" data-del-wf="${esc(w.id)}" type="button">Delete</button>
+                </td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    `;
+
+    $("workflowsTableWrap").querySelectorAll("[data-edit-wf]").forEach((el) => {
+      el.addEventListener("click", () => openWorkflowInEditor(el.dataset.editWf));
+    });
+    $("workflowsTableWrap").querySelectorAll("[data-toggle-wf]").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        try {
+          await api(`/api/workflows/${chk.dataset.toggleWf}/toggle`, {
+            method: "POST",
+            body: JSON.stringify({ active: chk.checked }),
+          });
+          toast(chk.checked ? "Workflow activated" : "Workflow deactivated");
+          await loadWorkflowsView();
+        } catch (err) {
+          chk.checked = !chk.checked;
+          toast(err.message, true);
+        }
+      });
+    });
+    $("workflowsTableWrap").querySelectorAll("[data-dup-wf]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const src = state.workflows.find((w) => w.id === btn.dataset.dupWf);
+        if (!src) return;
+        try {
+          await api("/api/workflows", {
+            method: "POST",
+            body: JSON.stringify({
+              name: `${src.name} (Copy)`,
+              description: src.description || "",
+              tags: src.tags || [],
+              active: false,
+              nodes: src.nodes || [],
+              connections: src.connections || [],
+              settings: src.settings || {},
+            }),
+          });
+          toast("Workflow duplicated");
+          await loadWorkflowsView();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+    $("workflowsTableWrap").querySelectorAll("[data-del-wf]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this workflow and its execution history?")) return;
+        try {
+          await api(`/api/workflows/${btn.dataset.delWf}`, { method: "DELETE" });
+          toast("Workflow deleted");
+          await loadWorkflowsView();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ---------------- WORKFLOW EDITOR ----------------
+  function createEmptyWorkflowDraft() {
+    const tId = genId("node");
+    const sId = genId("node");
+    return {
+      id: null,
+      name: "New Automation",
+      description: "",
+      tags: ["automation"],
+      active: false,
+      nodes: [
+        { id: tId, type: "webhook_trigger", name: "Webhook Trigger", x: 120, y: 180, disabled: false, notes: "", config: {} },
+        { id: sId, type: "set_json", name: "Set Fields", x: 420, y: 180, disabled: false, notes: "", config: { mode: "merge", fields: { status: "ok", trace: "{{$uuid}}" } } },
+      ],
+      connections: [{ id: genId("edge"), from: tId, from_port: "main", to: sId }],
+      settings: {},
+    };
+  }
+
+  function startNewWorkflowInEditor() {
+    const d = createEmptyWorkflowDraft();
+    Object.assign(state.editor, {
+      ...d,
+      dirty: true,
+      selectedNodeId: null,
+      selectedWireId: null,
+      modalNodeId: null,
+      activeRun: null,
+      liveNodeStates: new Map(),
+      runHistory: [],
+      undoStack: [],
+      redoStack: [],
+    });
+    switchView("editor");
+  }
+
+  async function openWorkflowInEditor(wfId) {
+    if (!state.workflows.length) state.workflows = await api("/api/workflows");
+    const wf = state.workflows.find((w) => w.id === wfId);
+    if (!wf) return toast("Workflow not found", true);
+
+    let nodes = structuredClone(Array.isArray(wf.nodes) ? wf.nodes : []);
+    let connections = structuredClone(Array.isArray(wf.connections) ? wf.connections : []);
+    if (nodes.length && nodes.every((n) => !n.x && !n.y)) {
+      nodes.forEach((n, i) => { n.x = 100 + i * 290; n.y = 180; });
+    }
+    if (!connections.length && nodes.length > 1) {
+      for (let i = 0; i < nodes.length - 1; i++) {
+        connections.push({ id: genId("edge"), from: nodes[i].id, from_port: "main", to: nodes[i + 1].id });
+      }
+    }
+
+    Object.assign(state.editor, {
+      id: wf.id,
+      name: wf.name,
+      description: wf.description || "",
+      tags: Array.isArray(wf.tags) ? wf.tags : [],
+      active: Boolean(wf.active),
+      nodes,
+      connections,
+      settings: wf.settings || {},
+      dirty: false,
+      selectedNodeId: null,
+      selectedWireId: null,
+      modalNodeId: null,
+      activeRun: null,
+      liveNodeStates: new Map(),
+      undoStack: [],
+      redoStack: [],
+    });
+    await switchView("editor");
+    await loadEditorRunHistory();
+  }
+
+  function pushUndo() {
+    const snap = JSON.stringify({ nodes: state.editor.nodes, connections: state.editor.connections });
+    state.editor.undoStack.push(snap);
+    if (state.editor.undoStack.length > 40) state.editor.undoStack.shift();
+    state.editor.redoStack = [];
+    markEditorDirty();
+  }
+
+  function undoEditor() {
+    if (!state.editor.undoStack.length) return;
+    const cur = JSON.stringify({ nodes: state.editor.nodes, connections: state.editor.connections });
+    state.editor.redoStack.push(cur);
+    const prev = JSON.parse(state.editor.undoStack.pop());
+    state.editor.nodes = prev.nodes;
+    state.editor.connections = prev.connections;
+    markEditorDirty();
+    renderEditorCanvas();
+  }
+
+  function redoEditor() {
+    if (!state.editor.redoStack.length) return;
+    const cur = JSON.stringify({ nodes: state.editor.nodes, connections: state.editor.connections });
+    state.editor.undoStack.push(cur);
+    const next = JSON.parse(state.editor.redoStack.pop());
+    state.editor.nodes = next.nodes;
+    state.editor.connections = next.connections;
+    markEditorDirty();
+    renderEditorCanvas();
+  }
+
+  function markEditorDirty(flag = true) {
+    state.editor.dirty = flag;
+    $("editorDirtyBadge").classList.toggle("hidden", !flag);
+  }
+
+  function getOutputsForNode(node) {
+    const def = NODE_DEFS[node.type];
+    if (!def) return [{ id: "main", label: "" }];
+    if (node.type === "switch") {
+      const cases = Array.isArray(node.config?.cases) ? node.config.cases : [];
+      const outs = cases.map((c, idx) => ({ id: `case_${idx}`, label: String(c?.value ?? idx).slice(0, 7) }));
+      outs.push({ id: "default", label: "DEF" });
+      return outs;
+    }
+    return def.outputs;
+  }
+
+  function summarizeNode(node) {
+    const cfg = node.config || {};
+    switch (node.type) {
+      case "webhook_trigger": return state.editor.id ? `/webhook/${state.editor.id.slice(0, 8)}...` : "POST /webhook/<id>";
+      case "schedule_trigger": return `Every ${cfg.interval_seconds ?? 60}s`;
+      case "manual_trigger": return "Click Execute to run";
+      case "event_trigger": return `On "${cfg.event_name || "?"}"`;
+      case "http_request": return `${cfg.method || "GET"} ${cfg.url || ""}`;
+      case "set_json": return `${cfg.mode || "merge"} (${Object.keys(cfg.fields || {}).length} fields)`;
+      case "code_transform": return `${cfg.operation || "pick"}`;
+      case "if_condition": return `${cfg.field || "?"} ${cfg.operator || "equals"}`;
+      case "switch": return `Switch ${cfg.field || "?"}`;
+      case "loop_items": return `Loop ${cfg.items_path || "items"} (x${cfg.batch_size || 1})`;
+      case "delay": return `Wait ${cfg.ms ?? 500}ms`;
+      case "data_table": return `${cfg.operation || "list"} -> ${cfg.table_name || "?"}`;
+      case "ai_agent":
+      case "llm_chat": return `${cfg.provider || "openai"} / ${cfg.model || "default"}`;
+      case "emit_event": return `Emit "${cfg.event_name || "?"}"`;
+      case "webhook_forward": return `POST ${cfg.url || ""}`;
+      case "log": return cfg.message || "Log JSON";
+      default: return node.type;
+    }
+  }
+
+  function glyphClass(cat) {
+    return cat === "Trigger" ? "g-trigger" : cat === "Flow" ? "g-flow" : cat === "Data" ? "g-data" : cat === "AI" ? "g-ai" : "g-core";
+  }
+
+  function updateCanvasTransform() {
+    const ed = state.editor;
+    $("canvasStage").style.transform = `translate(${ed.panX}px, ${ed.panY}px) scale(${ed.zoom})`;
+    const step = 22 * ed.zoom;
+    $("canvasViewport").style.backgroundSize = `${step}px ${step}px`;
+    $("canvasViewport").style.backgroundPosition = `${ed.panX}px ${ed.panY}px`;
+    $("zoomReadout").textContent = `${Math.round(ed.zoom * 100)}%`;
+  }
+
+  function renderEditorAll() {
+    const ed = state.editor;
+    $("editorNameInput").value = ed.name;
+    $("editorTagsInput").value = ed.tags.join(", ");
+    $("editorActiveToggle").checked = ed.active;
+    $("editorActiveLabel").textContent = ed.active ? "Active" : "Inactive";
+    $("editorDirtyBadge").classList.toggle("hidden", !ed.dirty);
+    $("undoBtn").disabled = !ed.undoStack.length;
+    $("redoBtn").disabled = !ed.redoStack.length;
+    $("copyWebhookBtn").disabled = !ed.id;
+    renderEditorCanvas();
+    renderEditorBottomDrawer();
+  }
+
+  function renderEditorCanvas() {
+    updateCanvasTransform();
+    renderEditorNodes();
+    renderEditorWires();
+    $("emptyCanvasHint").classList.toggle("hidden", state.editor.nodes.length > 0);
+  }
+
+  function renderEditorNodes() {
+    const ed = state.editor;
+    const layer = $("nodesLayer");
+    layer.innerHTML = "";
+
+    const stepMap = new Map();
+    if (ed.activeRun?.steps) {
+      ed.activeRun.steps.forEach((s) => stepMap.set(s.node_id, s));
+    }
+    ed.liveNodeStates.forEach((v, k) => stepMap.set(k, v));
+
+    ed.nodes.forEach((node) => {
+      const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+      const step = stepMap.get(node.id);
+      const outs = getOutputsForNode(node);
+
+      const card = document.createElement("div");
+      card.className = "graph-node";
+      if (!def.hasInput) card.classList.add("trigger-node");
+      if (node.disabled) card.classList.add("disabled-node");
+      if (node.id === ed.selectedNodeId) card.classList.add("selected");
+      if (step) card.classList.add(`run-${step.status}`);
+      card.style.left = `${node.x}px`;
+      card.style.top = `${node.y}px`;
+      card.dataset.nodeId = node.id;
+
+      const outsHtml = outs.map((p) => `
+        <div class="port-out-wrap">
+          ${p.label ? `<span class="port-tag ${esc(p.id)}">${esc(p.label)}</span>` : ""}
+          <div class="port-out" data-port-out="${esc(node.id)}" data-port-name="${esc(p.id)}" title="Drag to connect"></div>
+          <button class="port-quick-add" type="button" data-quick-add="${esc(node.id)}" data-quick-port="${esc(p.id)}" title="Add connected node">+</button>
+        </div>
+      `).join("");
+
+      const runFooter = step ? `
+        <div class="node-run-footer">
+          <span class="badge badge-${esc(step.status)}">${esc(step.status)}${step.branch ? ` · ${esc(step.branch)}` : ""}</span>
+          <span>${step.duration_ms ?? 0}ms</span>
+        </div>
+      ` : "";
+
+      card.innerHTML = `
+        <div class="node-float-actions">
+          <button class="mini-act" type="button" data-act="open" title="Configure">&#9998;</button>
+          <button class="mini-act" type="button" data-act="toggle" title="${node.disabled ? "Enable" : "Disable"}">${node.disabled ? "&#9654;" : "&#9208;"}</button>
+          <button class="mini-act" type="button" data-act="dup" title="Duplicate">&#10064;</button>
+          <button class="mini-act del" type="button" data-act="del" title="Delete">&times;</button>
+        </div>
+        ${def.hasInput ? `<div class="port-in" data-port-in="${esc(node.id)}"></div>` : ""}
+        <div class="ports-out-col">${outsHtml}</div>
+        <div class="node-card-inner">
+          <span class="node-glyph ${glyphClass(def.cat)}">${esc(def.glyph)}</span>
+          <div class="node-card-meta">
+            <div class="node-card-title">${esc(node.name || def.label)}</div>
+            <div class="node-card-sub">${esc(summarizeNode(node))}</div>
+          </div>
+        </div>
+        ${runFooter}
+      `;
+
+      card.addEventListener("pointerdown", (e) => {
+        if (e.target.closest(".port-out") || e.target.closest(".port-in") || e.target.closest("button")) return;
+        e.stopPropagation();
+        ed.selectedNodeId = node.id;
+        ed.selectedWireId = null;
+        renderNodeSelectionClasses();
+        renderEditorWires();
+
+        const sx = e.clientX, sy = e.clientY;
+        const ox = node.x, oy = node.y;
+        let moved = false;
+        const onMove = (ev) => {
+          const dx = (ev.clientX - sx) / ed.zoom;
+          const dy = (ev.clientY - sy) / ed.zoom;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+            if (!moved) { pushUndo(); moved = true; }
+            node.x = Math.round(ox + dx);
+            node.y = Math.round(oy + dy);
+            card.style.left = `${node.x}px`;
+            card.style.top = `${node.y}px`;
+            renderEditorWires();
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+
+      card.addEventListener("dblclick", (e) => {
+        if (e.target.closest("button")) return;
+        openNodeModal(node.id);
+      });
+
+      card.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ed.selectedNodeId = node.id;
+        renderNodeSelectionClasses();
+        showNodeContextMenu(e.clientX, e.clientY, node.id);
+      });
+
+      card.querySelectorAll("[data-act]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const act = b.dataset.act;
+          if (act === "open") openNodeModal(node.id);
+          else if (act === "toggle") toggleDisableNode(node.id);
+          else if (act === "dup") duplicateNode(node.id);
+          else if (act === "del") deleteNode(node.id);
+        });
+      });
+
+      card.querySelectorAll("[data-quick-add]").forEach((b) => {
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          ed.pendingConnect = { from: b.dataset.quickAdd, from_port: b.dataset.quickPort };
+          openNodeLibraryDrawer();
+        });
+      });
+
+      card.querySelectorAll("[data-port-out]").forEach((portEl) => {
+        portEl.addEventListener("pointerdown", (e) => {
+          e.stopPropagation();
+          const fromId = portEl.dataset.portOut;
+          const fromPort = portEl.dataset.portName || "main";
+          const startPt = getPortCenterInStage(portEl);
+          ed.wireDraft = { from: fromId, from_port: fromPort, x1: startPt.x, y1: startPt.y, x2: startPt.x, y2: startPt.y };
+
+          const onMove = (ev) => {
+            const pt = clientToStage(ev.clientX, ev.clientY);
+            ed.wireDraft.x2 = pt.x;
+            ed.wireDraft.y2 = pt.y;
+            renderEditorWires();
+          };
+          const onUp = (ev) => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            const targetCard = document.elementFromPoint(ev.clientX, ev.clientY)?.closest(".graph-node");
+            if (targetCard) {
+              const toId = targetCard.dataset.nodeId;
+              const targetNode = ed.nodes.find((n) => n.id === toId);
+              const targetDef = targetNode ? NODE_DEFS[targetNode.type] : null;
+              if (targetDef?.hasInput && toId !== fromId) {
+                const dup = ed.connections.some((c) => c.from === fromId && c.from_port === fromPort && c.to === toId);
+                if (!dup) {
+                  pushUndo();
+                  ed.connections.push({ id: genId("edge"), from: fromId, from_port: fromPort, to: toId });
+                }
+              }
+            }
+            ed.wireDraft = null;
+            renderEditorWires();
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+      });
+
+      layer.appendChild(card);
+    });
+  }
+
+  function renderNodeSelectionClasses() {
+    $("nodesLayer").querySelectorAll(".graph-node").forEach((c) => {
+      c.classList.toggle("selected", c.dataset.nodeId === state.editor.selectedNodeId);
+    });
+  }
+
+  function clientToStage(cx, cy) {
+    const rect = $("canvasViewport").getBoundingClientRect();
+    return {
+      x: (cx - rect.left - state.editor.panX) / state.editor.zoom,
+      y: (cy - rect.top - state.editor.panY) / state.editor.zoom,
+    };
+  }
+
+  function getPortCenterInStage(portEl) {
+    const sRect = $("canvasStage").getBoundingClientRect();
+    const pRect = portEl.getBoundingClientRect();
+    return {
+      x: (pRect.left + pRect.width / 2 - sRect.left) / state.editor.zoom,
+      y: (pRect.top + pRect.height / 2 - sRect.top) / state.editor.zoom,
+    };
+  }
+
+  function bezierPath(x1, y1, x2, y2) {
+    const dx = Math.max(55, Math.abs(x2 - x1) * 0.5);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
+  function renderEditorWires() {
+    const ed = state.editor;
+    const svg = $("wiresSvg");
+    svg.innerHTML = "";
+    const stepMap = new Map();
+    if (ed.activeRun?.steps) ed.activeRun.steps.forEach((s) => stepMap.set(s.node_id, s));
+
+    ed.connections.forEach((conn) => {
+      const outEl = $("nodesLayer").querySelector(`[data-port-out="${CSS.escape(conn.from)}"][data-port-name="${CSS.escape(conn.from_port || "main")}"]`);
+      const inEl = $("nodesLayer").querySelector(`[data-port-in="${CSS.escape(conn.to)}"]`);
+      if (!outEl || !inEl) return;
+
+      const p1 = getPortCenterInStage(outEl);
+      const p2 = getPortCenterInStage(inEl);
+      const d = bezierPath(p1.x, p1.y, p2.x, p2.y);
+
+      const fromStep = stepMap.get(conn.from);
+      const toStep = stepMap.get(conn.to);
+      const activeRun = fromStep && toStep && (!fromStep.branch || fromStep.branch === (conn.from_port || "main"));
+
+      const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      const vis = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      vis.setAttribute("d", d);
+      vis.setAttribute("class", `wire-path ${conn.id === ed.selectedWireId ? "selected" : ""} ${activeRun ? "active-run" : ""}`);
+
+      const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      hit.setAttribute("d", d);
+      hit.setAttribute("class", "wire-hit");
+      hit.addEventListener("click", (e) => {
+        e.stopPropagation();
+        ed.selectedWireId = conn.id;
+        ed.selectedNodeId = null;
+        renderNodeSelectionClasses();
+        renderEditorWires();
+      });
+
+      g.appendChild(vis);
+      g.appendChild(hit);
+
+      if (conn.id === ed.selectedWireId) {
+        const mx = (p1.x + p2.x) / 2;
+        const my = (p1.y + p2.y) / 2;
+
+        // Midpoint Insert (+)
+        const addG = makeSvgButton(mx - 12, my, "+", () => {
+          ed.pendingConnect = { insertEdgeId: conn.id };
+          openNodeLibraryDrawer();
+        });
+        // Midpoint Delete (×)
+        const delG = makeSvgButton(mx + 12, my, "×", () => deleteWire(conn.id));
+        g.appendChild(addG);
+        g.appendChild(delG);
+      }
+
+      svg.appendChild(g);
+    });
+
+    if (ed.wireDraft) {
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", bezierPath(ed.wireDraft.x1, ed.wireDraft.y1, ed.wireDraft.x2, ed.wireDraft.y2));
+      p.setAttribute("class", "wire-path preview");
+      svg.appendChild(p);
+    }
+  }
+
+  function makeSvgButton(cx, cy, label, onClick) {
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.setAttribute("class", "wire-ctrl-g");
+    g.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
+    const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    r.setAttribute("x", String(cx - 10));
+    r.setAttribute("y", String(cy - 10));
+    r.setAttribute("width", "20");
+    r.setAttribute("height", "20");
+    r.setAttribute("rx", "5");
+    r.setAttribute("class", "wire-ctrl-bg");
+    const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t.setAttribute("x", String(cx));
+    t.setAttribute("y", String(cy));
+    t.setAttribute("class", "wire-ctrl-text");
+    t.textContent = label;
+    g.appendChild(r);
+    g.appendChild(t);
+    return g;
+  }
+
+  function addNodeToEditor(type, customPos = null) {
+    const def = NODE_DEFS[type] || NODE_DEFS.log;
+    const ed = state.editor;
+    pushUndo();
+
+    let x = 220, y = 180;
+    if (customPos) {
+      x = customPos.x;
+      y = customPos.y;
+    } else if (ed.pendingConnect?.from) {
+      const src = ed.nodes.find((n) => n.id === ed.pendingConnect.from);
+      if (src) { x = src.x + 290; y = src.y; }
+    } else if (ed.pendingConnect?.insertEdgeId) {
+      const edge = ed.connections.find((c) => c.id === ed.pendingConnect.insertEdgeId);
+      const a = ed.nodes.find((n) => n.id === edge?.from);
+      const b = ed.nodes.find((n) => n.id === edge?.to);
+      if (a && b) { x = Math.round((a.x + b.x) / 2); y = Math.round((a.y + b.y) / 2); }
+    } else if (ed.nodes.length) {
+      const last = ed.nodes[ed.nodes.length - 1];
+      x = last.x + 280;
+      y = last.y;
+    }
+
+    const newNode = {
+      id: genId("node"),
+      type,
+      name: def.label,
+      x: Math.round(x),
+      y: Math.round(y),
+      disabled: false,
+      notes: "",
+      credential_id: null,
+      retry_on_fail: false,
+      max_retries: 2,
+      retry_delay_ms: 500,
+      continue_on_fail: false,
+      config: def.defaultConfig(),
+    };
+    ed.nodes.push(newNode);
+
+    if (ed.pendingConnect?.from && def.hasInput) {
+      ed.connections.push({
+        id: genId("edge"),
+        from: ed.pendingConnect.from,
+        from_port: ed.pendingConnect.from_port || "main",
+        to: newNode.id,
+      });
+    } else if (ed.pendingConnect?.insertEdgeId && def.hasInput) {
+      const idx = ed.connections.findIndex((c) => c.id === ed.pendingConnect.insertEdgeId);
+      if (idx >= 0) {
+        const old = ed.connections[idx];
+        ed.connections.splice(idx, 1,
+          { id: genId("edge"), from: old.from, from_port: old.from_port, to: newNode.id },
+          { id: genId("edge"), from: newNode.id, from_port: getOutputsForNode(newNode)[0].id, to: old.to }
+        );
+      }
+    }
+
+    ed.pendingConnect = null;
+    ed.selectedNodeId = newNode.id;
+    closeNodeLibraryDrawer();
+    renderEditorAll();
+  }
+
+  function deleteNode(nodeId) {
+    pushUndo();
+    state.editor.nodes = state.editor.nodes.filter((n) => n.id !== nodeId);
+    state.editor.connections = state.editor.connections.filter((c) => c.from !== nodeId && c.to !== nodeId);
+    if (state.editor.selectedNodeId === nodeId) state.editor.selectedNodeId = null;
+    if (state.editor.modalNodeId === nodeId) closeNodeModal();
+    renderEditorAll();
+  }
+
+  function deleteWire(wireId) {
+    pushUndo();
+    state.editor.connections = state.editor.connections.filter((c) => c.id !== wireId);
+    if (state.editor.selectedWireId === wireId) state.editor.selectedWireId = null;
+    renderEditorAll();
+  }
+
+  function duplicateNode(nodeId) {
+    const src = state.editor.nodes.find((n) => n.id === nodeId);
+    if (!src) return;
+    pushUndo();
+    const copy = structuredClone(src);
+    copy.id = genId("node");
+    copy.name = `${src.name} (Copy)`;
+    copy.x += 40;
+    copy.y += 60;
+    state.editor.nodes.push(copy);
+    state.editor.selectedNodeId = copy.id;
+    renderEditorAll();
+  }
+
+  function toggleDisableNode(nodeId) {
+    const n = state.editor.nodes.find((x) => x.id === nodeId);
+    if (!n) return;
+    pushUndo();
+    n.disabled = !n.disabled;
+    renderEditorAll();
+  }
+
+  function fitView() {
+    const ed = state.editor;
+    if (!ed.nodes.length) { ed.panX = 40; ed.panY = 40; ed.zoom = 1; updateCanvasTransform(); return; }
+    const rect = $("canvasViewport").getBoundingClientRect();
+    if (!rect.width) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    ed.nodes.forEach((n) => {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + 224);
+      maxY = Math.max(maxY, n.y + 100);
+    });
+    const w = Math.max(120, maxX - minX);
+    const h = Math.max(120, maxY - minY);
+    const pad = 70;
+    ed.zoom = Math.max(0.45, Math.min(1.1, Math.min((rect.width - pad * 2) / w, (rect.height - pad * 2) / h)));
+    ed.panX = (rect.width - w * ed.zoom) / 2 - minX * ed.zoom;
+    ed.panY = (rect.height - h * ed.zoom) / 2 - minY * ed.zoom;
+    updateCanvasTransform();
+  }
+
+  function tidyLayout() {
+    const ed = state.editor;
+    if (!ed.nodes.length) return;
+    pushUndo();
+    const incoming = new Set(ed.connections.map((c) => c.to));
+    const roots = ed.nodes.filter((n) => !NODE_DEFS[n.type]?.hasInput || !incoming.has(n.id));
+    const q = (roots.length ? roots : [ed.nodes[0]]).map((n) => ({ id: n.id, d: 0 }));
+    const depths = new Map();
+    while (q.length) {
+      const { id, d } = q.shift();
+      if (depths.has(id) && depths.get(id) >= d) continue;
+      if (d > 25) continue;
+      depths.set(id, d);
+      ed.connections.filter((c) => c.from === id).forEach((c) => q.push({ id: c.to, d: d + 1 }));
+    }
+    const layers = new Map();
+    ed.nodes.forEach((n) => {
+      const d = depths.get(n.id) ?? 0;
+      if (!layers.has(d)) layers.set(d, []);
+      layers.get(d).push(n);
+    });
+    Array.from(layers.entries()).sort((a, b) => a[0] - b[0]).forEach(([d, grp]) => {
+      grp.forEach((n, i) => { n.x = 80 + d * 290; n.y = 80 + i * 145; });
+    });
+    renderEditorCanvas();
+    fitView();
+  }
+
+  // Node Library Drawer
+  function openNodeLibraryDrawer() {
+    $("nodeLibraryDrawer").classList.remove("hidden");
+    renderNodeLibrary();
+    $("nodeSearchInput").focus();
+  }
+
+  function closeNodeLibraryDrawer() {
+    $("nodeLibraryDrawer").classList.add("hidden");
+    state.editor.pendingConnect = null;
+  }
+
+  function renderNodeLibrary() {
+    const cats = ["All", "Trigger", "Flow", "Core", "Data", "AI"];
+    $("nodeLibraryCats").innerHTML = cats.map((c) =>
+      `<button class="cat-pill ${state.libCategory === c ? "active" : ""}" data-lib-cat="${c}" type="button">${c}</button>`
+    ).join("");
+    $("nodeLibraryCats").querySelectorAll("[data-lib-cat]").forEach((b) => {
+      b.addEventListener("click", () => { state.libCategory = b.dataset.libCat; renderNodeLibrary(); });
+    });
+
+    const q = (state.libSearch || "").trim().toLowerCase();
+    const items = Object.entries(NODE_DEFS).filter(([type, def]) => {
+      if (state.libCategory !== "All" && def.cat !== state.libCategory) return false;
+      if (!q) return true;
+      return def.label.toLowerCase().includes(q) || def.desc.toLowerCase().includes(q) || type.includes(q);
+    });
+
+    $("nodeLibraryList").innerHTML = items.map(([type, def]) => `
+      <button class="lib-item" type="button" data-lib-add="${esc(type)}">
+        <span class="node-glyph ${glyphClass(def.cat)}">${esc(def.glyph)}</span>
+        <div>
+          <div class="lib-item-title">${esc(def.label)}</div>
+          <div class="lib-item-desc">${esc(def.desc)}</div>
+        </div>
+      </button>
+    `).join("");
+
+    $("nodeLibraryList").querySelectorAll("[data-lib-add]").forEach((b) => {
+      b.addEventListener("click", () => addNodeToEditor(b.dataset.libAdd));
+    });
+  }
+
+  // Context Menus
+  function showCanvasContextMenu(cx, cy, stagePt) {
+    const m = $("contextMenu");
+    m.innerHTML = `
+      <button class="ctx-item" data-cm="add">+ Add Node</button>
+      <button class="ctx-item" data-cm="exec">&#9654; Execute Workflow</button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" data-cm="tidy">Tidy Layout</button>
+      <button class="ctx-item" data-cm="fit">Fit to View</button>
+    `;
+    positionContextMenu(m, cx, cy);
+    m.querySelectorAll("[data-cm]").forEach((b) => {
+      b.addEventListener("click", () => {
+        hideContextMenu();
+        const a = b.dataset.cm;
+        if (a === "add") { state.editor.pendingConnect = null; openNodeLibraryDrawer(); }
+        else if (a === "exec") executeEditorWorkflow();
+        else if (a === "tidy") tidyLayout();
+        else if (a === "fit") fitView();
+      });
+    });
+    void stagePt;
+  }
+
+  function showNodeContextMenu(cx, cy, nodeId) {
+    const n = state.editor.nodes.find((x) => x.id === nodeId);
+    if (!n) return;
+    const m = $("contextMenu");
+    m.innerHTML = `
+      <button class="ctx-item" data-ncm="open">Open Editor</button>
+      <button class="ctx-item" data-ncm="dup">Duplicate Node</button>
+      <button class="ctx-item" data-ncm="toggle">${n.disabled ? "Enable Node" : "Disable Node"}</button>
+      <button class="ctx-item" data-ncm="disconnect">Disconnect Wires</button>
+      <div class="ctx-sep"></div>
+      <button class="ctx-item danger" data-ncm="del">Delete Node</button>
+    `;
+    positionContextMenu(m, cx, cy);
+    m.querySelectorAll("[data-ncm]").forEach((b) => {
+      b.addEventListener("click", () => {
+        hideContextMenu();
+        const a = b.dataset.ncm;
+        if (a === "open") openNodeModal(nodeId);
+        else if (a === "dup") duplicateNode(nodeId);
+        else if (a === "toggle") toggleDisableNode(nodeId);
+        else if (a === "disconnect") {
+          pushUndo();
+          state.editor.connections = state.editor.connections.filter((c) => c.from !== nodeId && c.to !== nodeId);
+          renderEditorAll();
+        } else if (a === "del") deleteNode(nodeId);
+      });
+    });
+  }
+
+  function positionContextMenu(m, x, y) {
+    m.classList.remove("hidden");
+    m.style.left = `${Math.min(x, window.innerWidth - 200)}px`;
+    m.style.top = `${Math.min(y, window.innerHeight - 200)}px`;
+  }
+
+  function hideContextMenu() {
+    $("contextMenu").classList.add("hidden");
+  }
+
+  // Save & Execute Workflow
+  async function saveEditorWorkflow() {
+    const ed = state.editor;
+    const name = ($("editorNameInput").value || "").trim();
+    if (!name) { toast("Workflow name cannot be empty", true); return null; }
+    ed.name = name;
+    ed.tags = ($("editorTagsInput").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+    ed.active = $("editorActiveToggle").checked;
+
+    const payload = {
+      name: ed.name,
+      description: ed.description,
+      tags: ed.tags,
+      active: ed.active,
+      nodes: ed.nodes,
+      connections: ed.connections,
+      settings: ed.settings,
+    };
+
+    try {
+      const saved = ed.id
+        ? await api(`/api/workflows/${ed.id}`, { method: "PUT", body: JSON.stringify(payload) })
+        : await api("/api/workflows", { method: "POST", body: JSON.stringify(payload) });
+      ed.id = saved.id;
+      markEditorDirty(false);
+      state.workflows = await api("/api/workflows");
+      renderEditorAll();
+      toast("Workflow saved");
+      return saved;
+    } catch (err) {
+      toast(err.message, true);
+      return null;
+    }
+  }
+
+  async function executeEditorWorkflow() {
+    let payload;
+    try { payload = JSON.parse($("testPayloadInput").value || "{}"); }
+    catch (err) { return toast("Invalid test JSON: " + err.message, true); }
+
+    if (!state.editor.id || state.editor.dirty) {
+      const saved = await saveEditorWorkflow();
+      if (!saved) return;
+    }
+
+    $("editorRunBtn").disabled = true;
+    $("modalExecuteBtn").disabled = true;
+    $("editorRunBtn").textContent = "Running...";
+    try {
+      const res = await fetch(`/api/workflows/${state.editor.id}/execute`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(state.workspaceId ? { "X-Workspace-Id": state.workspaceId } : {}),
+        },
+        credentials: "same-origin",
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      state.editor.activeRun = data;
+      state.editor.liveNodeStates.clear();
+      renderEditorCanvas();
+      renderEditorBottomDrawer();
+      if (state.editor.modalNodeId) renderNodeModal();
+      await loadEditorRunHistory();
+      toast(data.status === "success" ? "Execution succeeded" : "Execution failed", data.status !== "success");
+    } catch (err) {
+      toast("Execution failed: " + err.message, true);
+    } finally {
+      $("editorRunBtn").disabled = false;
+      $("modalExecuteBtn").disabled = false;
+      $("editorRunBtn").innerHTML = "&#9654; Execute Workflow";
+    }
+  }
+
+  async function loadEditorRunHistory() {
+    if (!state.editor.id) { state.editor.runHistory = []; renderEditorBottomDrawer(); return; }
+    try {
+      state.editor.runHistory = await api(`/api/workflows/${state.editor.id}/executions`);
+      renderEditorBottomDrawer();
+    } catch { /* ignore */ }
+  }
+
+  function renderEditorBottomDrawer() {
+    const r = state.editor.activeRun;
+    $("editorRunStatusBadge").innerHTML = r
+      ? `<span class="badge badge-${esc(r.status)}">${esc(r.status)} · ${r.duration_ms ?? 0}ms</span>`
+      : "";
+    $("editorFinalOutput").textContent = r
+      ? JSON.stringify(r.output !== undefined ? r.output : r.final_output, null, 2)
+      : "Click \"Execute Workflow\" or POST to /webhook/<id>.";
+
+    const steps = r?.steps || [];
+    $("editorStepsTrace").innerHTML = steps.length
+      ? steps.map((s) => `
+          <div class="step-row">
+            <div><strong>${esc(s.node_name)}</strong> <span class="muted-sm">(${esc(s.node_type)})</span> ${s.detail ? `— <span class="muted-sm">${esc(s.detail)}</span>` : ""}</div>
+            <div><span class="badge badge-${esc(s.status)}">${esc(s.status)}</span> <span class="muted-sm">${s.duration_ms}ms</span></div>
+          </div>
+        `).join("")
+      : `<div class="empty-state">No step trace yet.</div>`;
+
+    const logs = r?.logs || [];
+    $("editorConsoleLogs").textContent = logs.length ? logs.join("\n") : "No console logs yet.";
+
+    const hist = state.editor.runHistory || [];
+    $("editorRunHistory").innerHTML = hist.length
+      ? `<table class="data-table"><thead><tr><th>Time</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Action</th></tr></thead><tbody>
+          ${hist.map((ex) => `
+            <tr>
+              <td class="muted-sm">${esc(ex.created_at)}</td>
+              <td><span class="badge badge-muted">${esc(ex.trigger_mode)}</span></td>
+              <td><span class="badge badge-${esc(ex.status)}">${esc(ex.status)}</span></td>
+              <td>${ex.duration_ms}ms</td>
+              <td style="display:flex;gap:6px;">
+                <button class="btn btn-sm" data-replay-exec="${esc(ex.id)}" type="button">Inspect</button>
+                <button class="btn btn-sm" data-retry-exec="${esc(ex.id)}" type="button">Retry</button>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No runs recorded yet.</div>`;
+
+    $("editorRunHistory").querySelectorAll("[data-replay-exec]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const ex = state.editor.runHistory.find((x) => x.id === b.dataset.replayExec);
+        if (!ex) return;
+        state.editor.activeRun = { status: ex.status, duration_ms: ex.duration_ms, ...(ex.output || {}) };
+        state.editor.liveNodeStates.clear();
+        renderEditorCanvas();
+        renderEditorBottomDrawer();
+        toast("Loaded run onto canvas");
+      });
+    });
+
+    $("editorRunHistory").querySelectorAll("[data-retry-exec]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          const data = await api(`/api/executions/${b.dataset.retryExec}/retry`, { method: "POST" });
+          state.editor.activeRun = data;
+          renderEditorCanvas();
+          await loadEditorRunHistory();
+          toast("Retried execution");
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ---------------- 3-PANE NODE MODAL ----------------
+  function openNodeModal(nodeId) {
+    state.editor.modalNodeId = nodeId;
+    state.editor.modalSubtab = "params";
+    renderNodeModal();
+    $("nodeModalBackdrop").classList.add("open");
+  }
+
+  function closeNodeModal() {
+    state.editor.modalNodeId = null;
+    $("nodeModalBackdrop").classList.remove("open");
+  }
+
+  function collectJsonPaths(obj, prefix = "", out = []) {
+    if (!obj || typeof obj !== "object") return out;
+    if (Array.isArray(obj)) {
+      if (obj.length) collectJsonPaths(obj[0], prefix ? `${prefix}.0` : "0", out);
+      return out;
+    }
+    Object.keys(obj).slice(0, 12).forEach((k) => {
+      const p = prefix ? `${prefix}.${k}` : k;
+      out.push(p);
+      if (obj[k] && typeof obj[k] === "object" && out.length < 18) collectJsonPaths(obj[k], p, out);
+    });
+    return out;
+  }
+
+  function renderNodeModal() {
+    const node = state.editor.nodes.find((n) => n.id === state.editor.modalNodeId);
+    if (!node) return;
+    const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+    const step = state.editor.activeRun?.steps?.find((s) => s.node_id === node.id);
+
+    $("modalGlyph").className = `node-glyph ${glyphClass(def.cat)}`;
+    $("modalGlyph").textContent = def.glyph;
+    $("modalTitle").textContent = node.name || def.label;
+    $("modalTypeTag").textContent = node.type;
+    $("modalNodeIdHint").textContent = node.id;
+
+    document.querySelectorAll(".msubtab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mtab === state.editor.modalSubtab);
+    });
+
+    // Input Pane
+    let sampleIn = {};
+    try { sampleIn = JSON.parse($("testPayloadInput").value || "{}"); } catch { sampleIn = {}; }
+    const inputData = step ? step.input : sampleIn;
+    $("modalInputJson").textContent = JSON.stringify(inputData ?? {}, null, 2);
+    const paths = collectJsonPaths(inputData);
+    $("modalInputChips").innerHTML = paths
+      .map((p) => `<button class="expr-chip" type="button" data-copy-expr="{{${esc(p)}}}">{{${esc(p)}}}</button>`)
+      .concat([`<button class="expr-chip" type="button" data-copy-expr="{{$now}}">{{$now}}</button>`, `<button class="expr-chip" type="button" data-copy-expr="{{$uuid}}">{{$uuid}}</button>`])
+      .join("");
+    $("modalInputChips").querySelectorAll("[data-copy-expr]").forEach((c) => {
+      c.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(c.dataset.copyExpr); } catch { /* ignore */ }
+        toast(`Copied ${c.dataset.copyExpr}`);
+      });
+    });
+
+    // Output Pane
+    if (step) {
+      $("modalOutputStatus").innerHTML = `<span class="badge badge-${esc(step.status)}">${esc(step.status)} · ${step.duration_ms}ms</span>`;
+      $("modalOutputDetail").textContent = step.detail || "";
+      $("modalOutputJson").textContent = JSON.stringify(step.output ?? {}, null, 2);
+    } else {
+      $("modalOutputStatus").innerHTML = "";
+      $("modalOutputDetail").textContent = "Not executed in current canvas session.";
+      $("modalOutputJson").textContent = "Click 'Execute Workflow' to inspect live output.";
+    }
+
+    // Center Pane
+    const body = $("modalParamsBody");
+    if (state.editor.modalSubtab === "settings") {
+      body.innerHTML = `
+        <div class="form-group">
+          <label class="form-label" for="mSetDisabled">Disable Node</label>
+          <select id="mSetDisabled" class="input-ctrl full">
+            <option value="false" ${!node.disabled ? "selected" : ""}>Enabled (Run normally)</option>
+            <option value="true" ${node.disabled ? "selected" : ""}>Disabled (Pass input through)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mSetRetry">Retry On Fail</label>
+          <select id="mSetRetry" class="input-ctrl full">
+            <option value="false" ${!node.retry_on_fail ? "selected" : ""}>Off</option>
+            <option value="true" ${node.retry_on_fail ? "selected" : ""}>On</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mSetMaxRetries">Max Retries (1-5)</label>
+          <input id="mSetMaxRetries" class="input-ctrl full" type="number" min="1" max="5" value="${node.max_retries || 2}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mSetRetryDelay">Wait Between Tries (ms)</label>
+          <input id="mSetRetryDelay" class="input-ctrl full" type="number" min="100" max="5000" value="${node.retry_delay_ms || 500}" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mSetContinue">On Error Behavior</label>
+          <select id="mSetContinue" class="input-ctrl full">
+            <option value="false" ${!node.continue_on_fail ? "selected" : ""}>Stop Workflow</option>
+            <option value="true" ${node.continue_on_fail ? "selected" : ""}>Continue (Output Error Object)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="mSetNotes">Notes</label>
+          <textarea id="mSetNotes" class="code-textarea">${esc(node.notes || "")}</textarea>
+        </div>
+      `;
+      $("mSetDisabled").addEventListener("change", (e) => { node.disabled = e.target.value === "true"; markEditorDirty(); renderEditorCanvas(); });
+      $("mSetRetry").addEventListener("change", (e) => { node.retry_on_fail = e.target.value === "true"; markEditorDirty(); });
+      $("mSetMaxRetries").addEventListener("input", (e) => { node.max_retries = Number(e.target.value) || 2; markEditorDirty(); });
+      $("mSetRetryDelay").addEventListener("input", (e) => { node.retry_delay_ms = Number(e.target.value) || 500; markEditorDirty(); });
+      $("mSetContinue").addEventListener("change", (e) => { node.continue_on_fail = e.target.value === "true"; markEditorDirty(); });
+      $("mSetNotes").addEventListener("input", (e) => { node.notes = e.target.value; markEditorDirty(); });
+      return;
+    }
+
+    const cfg = node.config || {};
+    const credOptions = `<option value="">-- None --</option>` + state.credentials
+      .map((c) => `<option value="${esc(c.id)}" ${node.credential_id === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.cred_type)})</option>`)
+      .join("");
+
+    let html = `
+      <div class="form-group">
+        <label class="form-label" for="mNodeName">Node Name</label>
+        <input id="mNodeName" class="input-ctrl full" type="text" value="${esc(node.name || "")}" />
+      </div>
+    `;
+
+    if (node.type === "webhook_trigger") {
+      const prodUrl = state.editor.id ? `${location.origin}/webhook/${state.editor.id}` : "Save workflow first";
+      const testUrl = state.editor.id ? `${location.origin}/webhook-test/${state.editor.id}` : "Save workflow first";
+      html += `
+        <div class="form-group"><label class="form-label">Production Webhook URL</label><input class="input-ctrl full" readonly value="${esc(prodUrl)}" /></div>
+        <div class="form-group"><label class="form-label">Test Webhook URL</label><input class="input-ctrl full" readonly value="${esc(testUrl)}" /></div>
+      `;
+    } else if (node.type === "schedule_trigger") {
+      html += `
+        <div class="form-group">
+          <label class="form-label" for="mSchedSec">Interval (seconds, min 15s)</label>
+          <input id="mSchedSec" class="input-ctrl full" type="number" min="15" value="${Number(cfg.interval_seconds ?? 60)}" />
+        </div>
+        <p class="muted-sm">Ensure workflow is set to <strong>Active</strong> in the top bar for background scheduling.</p>
+      `;
+    } else if (node.type === "event_trigger" || node.type === "emit_event") {
+      html += `
+        <div class="form-group">
+          <label class="form-label" for="mEvtName">Event Name</label>
+          <input id="mEvtName" class="input-ctrl full" type="text" value="${esc(cfg.event_name || "")}" />
+        </div>
+      `;
+    } else if (node.type === "http_request") {
+      const bodyStr = cfg.body == null ? "" : typeof cfg.body === "string" ? cfg.body : JSON.stringify(cfg.body, null, 2);
+      html += `
+        <div class="form-group"><label class="form-label" for="mCredId">Authentication Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div>
+        <div class="form-group"><label class="form-label" for="mHttpMethod">Method</label>
+          <select id="mHttpMethod" class="input-ctrl full">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => `<option value="${m}" ${(cfg.method || "GET") === m ? "selected" : ""}>${m}</option>`).join("")}</select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mHttpUrl">URL</label><input id="mHttpUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div>
+        <div class="form-group"><label class="form-label" for="mHttpHeaders">Headers (JSON)</label><textarea id="mHttpHeaders" class="code-textarea">${esc(JSON.stringify(cfg.headers || {}, null, 2))}</textarea></div>
+        <div class="form-group"><label class="form-label" for="mHttpBody">Body (JSON or Text)</label><textarea id="mHttpBody" class="code-textarea">${esc(bodyStr)}</textarea></div>
+      `;
+    } else if (node.type === "set_json") {
+      html += `
+        <div class="form-group"><label class="form-label" for="mSetMode">Mode</label>
+          <select id="mSetMode" class="input-ctrl full"><option value="merge" ${(cfg.mode || "merge") === "merge" ? "selected" : ""}>Merge</option><option value="replace" ${cfg.mode === "replace" ? "selected" : ""}>Replace</option></select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mSetFields">Fields (JSON Object)</label><textarea id="mSetFields" class="code-textarea" style="min-height:170px;">${esc(JSON.stringify(cfg.fields || {}, null, 2))}</textarea></div>
+      `;
+    } else if (node.type === "code_transform") {
+      html += `
+        <div class="form-group"><label class="form-label" for="mTransOp">Operation</label>
+          <select id="mTransOp" class="input-ctrl full">${["pick", "omit", "template", "filter_array"].map((o) => `<option value="${o}" ${(cfg.operation || "pick") === o ? "selected" : ""}>${o}</option>`).join("")}</select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mTransCfg">Config JSON</label><textarea id="mTransCfg" class="code-textarea" style="min-height:170px;">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>
+      `;
+    } else if (node.type === "if_condition") {
+      const op = cfg.operator || "equals";
+      const valStr = cfg.value == null ? "" : typeof cfg.value === "string" ? cfg.value : JSON.stringify(cfg.value);
+      html += `
+        <div class="form-group"><label class="form-label" for="mIfField">Field Path</label><input id="mIfField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div>
+        <div class="form-group"><label class="form-label" for="mIfOp">Operator</label>
+          <select id="mIfOp" class="input-ctrl full">${["equals", "not_equals", "exists", "not_exists", "contains", "gt", "lt"].map((o) => `<option value="${o}" ${op === o ? "selected" : ""}>${o}</option>`).join("")}</select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mIfVal">Expected Value</label><input id="mIfVal" class="input-ctrl full" type="text" value="${esc(valStr)}" /></div>
+      `;
+    } else if (node.type === "switch") {
+      const cases = Array.isArray(cfg.cases) ? cfg.cases : [];
+      html += `
+        <div class="form-group"><label class="form-label" for="mSwField">Field Path</label><input id="mSwField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div>
+        <div class="form-group"><label class="form-label"><span>Cases</span><button id="mSwAdd" class="btn btn-sm" type="button">+ Case</button></label>
+          ${cases.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;"><input class="input-ctrl full" data-sw-case="${i}" value="${esc(c?.value ?? "")}" /><button class="btn btn-sm btn-danger" data-sw-del="${i}" type="button">&times;</button></div>`).join("")}
+        </div>
+      `;
+    } else if (node.type === "loop_items") {
+      html += `
+        <div class="form-group"><label class="form-label" for="mLoopPath">Array Path</label><input id="mLoopPath" class="input-ctrl full" type="text" value="${esc(cfg.items_path || "items")}" /></div>
+        <div class="form-group"><label class="form-label" for="mLoopBatch">Batch Size</label><input id="mLoopBatch" class="input-ctrl full" type="number" min="1" max="50" value="${Number(cfg.batch_size ?? 1)}" /></div>
+      `;
+    } else if (node.type === "delay") {
+      html += `<div class="form-group"><label class="form-label" for="mDelayMs">Delay (ms, max 10000)</label><input id="mDelayMs" class="input-ctrl full" type="number" min="0" max="10000" value="${Number(cfg.ms ?? 500)}" /></div>`;
+    } else if (node.type === "data_table") {
+      html += `
+        <div class="form-group"><label class="form-label" for="mTblName">Table Name</label><input id="mTblName" class="input-ctrl full" type="text" value="${esc(cfg.table_name || "")}" /></div>
+        <div class="form-group"><label class="form-label" for="mTblOp">Operation</label>
+          <select id="mTblOp" class="input-ctrl full">${["insert", "list", "find", "delete"].map((o) => `<option value="${o}" ${(cfg.operation || "insert") === o ? "selected" : ""}>${o}</option>`).join("")}</select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mTblCfg">Full Config JSON (row, filter_field, filter_value, row_id)</label><textarea id="mTblCfg" class="code-textarea">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>
+      `;
+    } else if (node.type === "ai_agent" || node.type === "llm_chat") {
+      const tools = Array.isArray(cfg.tools) ? cfg.tools : [];
+      html += `
+        <div class="form-group"><label class="form-label" for="mCredId">AI Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div>
+        <div class="form-group"><label class="form-label" for="mAiProv">Provider</label>
+          <select id="mAiProv" class="input-ctrl full">${["openai", "anthropic", "gemini", "ollama"].map((p) => `<option value="${p}" ${(cfg.provider || "openai") === p ? "selected" : ""}>${p}</option>`).join("")}</select>
+        </div>
+        <div class="form-group"><label class="form-label" for="mAiModel">Model</label><input id="mAiModel" class="input-ctrl full" type="text" value="${esc(cfg.model || "gpt-4o-mini")}" /></div>
+        <div class="form-group"><label class="form-label" for="mAiSys">System Prompt</label><textarea id="mAiSys" class="code-textarea">${esc(cfg.system_prompt || "")}</textarea></div>
+        <div class="form-group"><label class="form-label" for="mAiPrompt">User Prompt</label><textarea id="mAiPrompt" class="code-textarea">${esc(cfg.prompt || "{{message}}")}</textarea></div>
+        ${node.type === "ai_agent" ? `
+          <div class="form-group"><label class="form-label" for="mAiSess">Memory Session Key</label><input id="mAiSess" class="input-ctrl full" type="text" value="${esc(cfg.session_key || "")}" placeholder="{{session_id}}" /></div>
+          <div class="form-group"><label class="form-label">Tools Enabled</label>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+              ${["calculator", "current_time", "http_fetch", "data_table_lookup", "data_table_insert"].map((t) =>
+                `<label style="font-size:12px;"><input type="checkbox" data-ai-tool="${t}" ${tools.includes(t) ? "checked" : ""} /> ${t}</label>`
+              ).join("")}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    } else if (node.type === "webhook_forward") {
+      html += `
+        <div class="form-group"><label class="form-label" for="mCredId">Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div>
+        <div class="form-group"><label class="form-label" for="mFwdUrl">Target URL</label><input id="mFwdUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div>
+      `;
+    } else if (node.type === "log") {
+      html += `<div class="form-group"><label class="form-label" for="mLogMsg">Log Message</label><input id="mLogMsg" class="input-ctrl full" type="text" value="${esc(cfg.message || "")}" /></div>`;
+    }
+
+    body.innerHTML = html;
+
+    $("mNodeName").addEventListener("input", (e) => {
+      node.name = e.target.value;
+      $("modalTitle").textContent = node.name || def.label;
+      markEditorDirty();
+      renderEditorCanvas();
+    });
+
+    if ($("mCredId")) {
+      $("mCredId").addEventListener("change", (e) => {
+        node.credential_id = e.target.value || null;
+        markEditorDirty();
+      });
+    }
+
+    const bindJsonArea = (id, applyFn) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("change", () => {
+        try { applyFn(JSON.parse(el.value || "{}")); markEditorDirty(); renderEditorCanvas(); }
+        catch (err) { toast("Invalid JSON: " + err.message, true); }
+      });
+    };
+
+    if (node.type === "schedule_trigger") {
+      $("mSchedSec").addEventListener("input", (e) => { node.config.interval_seconds = Math.max(15, Number(e.target.value) || 60); markEditorDirty(); renderEditorCanvas(); });
+    } else if (node.type === "event_trigger" || node.type === "emit_event") {
+      $("mEvtName").addEventListener("input", (e) => { node.config.event_name = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    } else if (node.type === "http_request") {
+      $("mHttpMethod").addEventListener("change", (e) => { node.config.method = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mHttpUrl").addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      bindJsonArea("mHttpHeaders", (p) => { node.config.headers = p; });
+      $("mHttpBody").addEventListener("change", (e) => {
+        const raw = e.target.value.trim();
+        if (!raw) node.config.body = null;
+        else { try { node.config.body = JSON.parse(raw); } catch { node.config.body = e.target.value; } }
+        markEditorDirty();
+      });
+    } else if (node.type === "set_json") {
+      $("mSetMode").addEventListener("change", (e) => { node.config.mode = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      bindJsonArea("mSetFields", (p) => { node.config.fields = p; });
+    } else if (node.type === "code_transform") {
+      $("mTransOp").addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      bindJsonArea("mTransCfg", (p) => { node.config = p; });
+    } else if (node.type === "if_condition") {
+      $("mIfField").addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mIfOp").addEventListener("change", (e) => { node.config.operator = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mIfVal").addEventListener("input", (e) => {
+        const r = e.target.value;
+        node.config.value = r === "true" ? true : r === "false" ? false : (r !== "" && !Number.isNaN(Number(r)) ? Number(r) : r);
+        markEditorDirty();
+        renderEditorCanvas();
+      });
+    } else if (node.type === "switch") {
+      $("mSwField").addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mSwAdd").addEventListener("click", () => {
+        node.config.cases = Array.isArray(node.config.cases) ? node.config.cases : [];
+        node.config.cases.push({ value: `case_${node.config.cases.length}` });
+        markEditorDirty(); renderEditorCanvas(); renderNodeModal();
+      });
+      body.querySelectorAll("[data-sw-case]").forEach((inp) => {
+        inp.addEventListener("input", () => { node.config.cases[Number(inp.dataset.swCase)] = { value: inp.value }; markEditorDirty(); renderEditorCanvas(); });
+      });
+      body.querySelectorAll("[data-sw-del]").forEach((btn) => {
+        btn.addEventListener("click", () => { node.config.cases.splice(Number(btn.dataset.swDel), 1); markEditorDirty(); renderEditorCanvas(); renderNodeModal(); });
+      });
+    } else if (node.type === "loop_items") {
+      $("mLoopPath").addEventListener("input", (e) => { node.config.items_path = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mLoopBatch").addEventListener("input", (e) => { node.config.batch_size = Math.max(1, Number(e.target.value) || 1); markEditorDirty(); renderEditorCanvas(); });
+    } else if (node.type === "delay") {
+      $("mDelayMs").addEventListener("input", (e) => { node.config.ms = Math.min(10000, Math.max(0, Number(e.target.value) || 0)); markEditorDirty(); renderEditorCanvas(); });
+    } else if (node.type === "data_table") {
+      $("mTblName").addEventListener("input", (e) => { node.config.table_name = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mTblOp").addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      bindJsonArea("mTblCfg", (p) => { node.config = p; });
+    } else if (node.type === "ai_agent" || node.type === "llm_chat") {
+      $("mAiProv").addEventListener("change", (e) => { node.config.provider = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mAiModel").addEventListener("input", (e) => { node.config.model = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+      $("mAiSys").addEventListener("input", (e) => { node.config.system_prompt = e.target.value; markEditorDirty(); });
+      $("mAiPrompt").addEventListener("input", (e) => { node.config.prompt = e.target.value; markEditorDirty(); });
+      if ($("mAiSess")) $("mAiSess").addEventListener("input", (e) => { node.config.session_key = e.target.value; markEditorDirty(); });
+      body.querySelectorAll("[data-ai-tool]").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          node.config.tools = Array.from(body.querySelectorAll("[data-ai-tool]:checked")).map((c) => c.dataset.aiTool);
+          markEditorDirty();
+        });
+      });
+    } else if (node.type === "webhook_forward") {
+      $("mFwdUrl").addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    } else if (node.type === "log") {
+      $("mLogMsg").addEventListener("input", (e) => { node.config.message = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    }
+  }
+
+  // ---------------- GLOBAL EXECUTIONS ----------------
+  async function loadGlobalExecutions() {
+    const status = $("execStatusFilter").value;
+    const [execs, wfs] = await Promise.all([
+      api(`/api/executions?status=${encodeURIComponent(status)}`),
+      api("/api/workflows"),
+    ]);
+    state.executions = execs;
+    state.workflows = wfs;
+    const wfMap = new Map(wfs.map((w) => [w.id, w.name]));
+
+    $("globalExecTableWrap").innerHTML = execs.length
+      ? `<table class="data-table"><thead><tr><th>Workflow</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Time</th><th>Actions</th></tr></thead><tbody>
+          ${execs.map((ex) => `
+            <tr class="${ex.id === state.selectedExecId ? "selected" : ""}" style="cursor:pointer" data-sel-exec="${esc(ex.id)}">
+              <td><strong>${esc(wfMap.get(ex.workflow_id) || ex.workflow_id.slice(0, 8))}</strong></td>
+              <td><span class="badge badge-muted">${esc(ex.trigger_mode)}</span></td>
+              <td><span class="badge badge-${esc(ex.status)}">${esc(ex.status)}</span></td>
+              <td>${ex.duration_ms}ms</td>
+              <td class="muted-sm">${esc(ex.created_at)}</td>
+              <td style="display:flex;gap:5px;">
+                <button class="btn btn-sm" data-g-retry="${esc(ex.id)}" type="button">Retry</button>
+                <button class="btn btn-sm" data-g-debug="${esc(ex.id)}" type="button">Debug</button>
+              </td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No executions found.</div>`;
+
+    $("globalExecTableWrap").querySelectorAll("[data-sel-exec]").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        state.selectedExecId = tr.dataset.selExec;
+        loadGlobalExecutions();
+      });
+    });
+
+    $("globalExecTableWrap").querySelectorAll("[data-g-retry]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          await api(`/api/executions/${b.dataset.gRetry}/retry`, { method: "POST" });
+          toast("Retried execution");
+          await loadGlobalExecutions();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+
+    $("globalExecTableWrap").querySelectorAll("[data-g-debug]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const ex = state.executions.find((x) => x.id === b.dataset.gDebug);
+        if (!ex) return;
+        await openWorkflowInEditor(ex.workflow_id);
+        state.editor.activeRun = { status: ex.status, duration_ms: ex.duration_ms, ...(ex.output || {}) };
+        renderEditorCanvas();
+        renderEditorBottomDrawer();
+      });
+    });
+
+    const sel = execs.find((x) => x.id === state.selectedExecId) || execs[0];
+    if (sel) {
+      state.selectedExecId = sel.id;
+      const out = sel.output || {};
+      const steps = out.steps || [];
+      $("globalExecDetail").innerHTML = `
+        <div class="panel-card-head">
+          <h3>Execution ${esc(sel.id.slice(0, 8))}</h3>
+          <span class="badge badge-${esc(sel.status)}">${esc(sel.status)} · ${sel.duration_ms}ms</span>
+        </div>
+        <div class="card-pad">
+          ${out.error ? `<p style="color:var(--err);font-weight:700;">${esc(out.error)}</p>` : ""}
+          <div class="mini-label">Final Output</div>
+          <pre class="code-pre" style="margin-bottom:12px;">${esc(JSON.stringify(out.final_output ?? out, null, 2))}</pre>
+          <div class="mini-label">Steps (${steps.length})</div>
+          <div class="steps-trace-list">
+            ${steps.map((s) => `<div class="step-row"><span><strong>${esc(s.node_name)}</strong> (${esc(s.node_type)})</span><span class="badge badge-${esc(s.status)}">${esc(s.status)} · ${s.duration_ms}ms</span></div>`).join("")}
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  // ---------------- CREDENTIALS ----------------
+  async function loadCredentialsView() {
+    state.credentials = await api("/api/credentials");
+    $("credentialsTableWrap").innerHTML = state.credentials.length
+      ? `<table class="data-table"><thead><tr><th>Name</th><th>Type</th><th>Masked Fields</th><th>Updated</th><th>Actions</th></tr></thead><tbody>
+          ${state.credentials.map((c) => `
+            <tr>
+              <td><strong>${esc(c.name)}</strong></td>
+              <td><span class="badge badge-muted">${esc(c.cred_type)}</span></td>
+              <td class="muted-sm"><code>${esc(JSON.stringify(c.fields_masked))}</code></td>
+              <td class="muted-sm">${esc(c.updated_at)}</td>
+              <td><button class="btn btn-sm btn-danger" data-del-cred="${esc(c.id)}" type="button">Delete</button></td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No credentials yet. Add an API key, Bearer token, or AI provider key.</div>`;
+
+    $("credentialsTableWrap").querySelectorAll("[data-del-cred]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!confirm("Delete this credential?")) return;
+        try { await api(`/api/credentials/${b.dataset.delCred}`, { method: "DELETE" }); toast("Credential deleted"); await loadCredentialsView(); }
+        catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  function openNewCredentialDialog() {
+    const typeOpts = Object.keys(CRED_SCHEMAS).map((t) => `<option value="${t}">${t}</option>`).join("");
+    openDialog("Add Encrypted Credential", `
+      <div class="form-group"><label class="form-label">Name</label><input id="dlgCredName" class="input-ctrl full" placeholder="OpenAI Production" /></div>
+      <div class="form-group"><label class="form-label">Type</label><select id="dlgCredType" class="input-ctrl full">${typeOpts}</select></div>
+      <div id="dlgCredFields"></div>
+      <button id="dlgCredSave" class="btn btn-coral btn-block" type="button">Save Encrypted Credential</button>
+    `);
+
+    const renderFields = () => {
+      const schema = CRED_SCHEMAS[$("dlgCredType").value] || [];
+      $("dlgCredFields").innerHTML = schema.map((f) => `
+        <div class="form-group">
+          <label class="form-label">${esc(f.label)}</label>
+          <input class="input-ctrl full" data-cred-field="${esc(f.key)}" type="${f.secret ? "password" : "text"}" placeholder="${esc(f.placeholder || "")}" />
+        </div>
+      `).join("");
+    };
+    $("dlgCredType").addEventListener("change", renderFields);
+    renderFields();
+
+    $("dlgCredSave").addEventListener("click", async () => {
+      const data = {};
+      $("dlgCredFields").querySelectorAll("[data-cred-field]").forEach((inp) => {
+        if (inp.value) data[inp.dataset.credField] = inp.value;
+      });
+      try {
+        await api("/api/credentials", {
+          method: "POST",
+          body: JSON.stringify({ name: $("dlgCredName").value, cred_type: $("dlgCredType").value, data }),
+        });
+        closeDialog();
+        toast("Credential saved securely");
+        await loadCredentialsView();
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
+  // ---------------- VARIABLES ----------------
+  async function loadVariablesView() {
+    state.variables = await api("/api/variables");
+    $("variablesTableWrap").innerHTML = state.variables.length
+      ? `<table class="data-table"><thead><tr><th>Key</th><th>Expression</th><th>Value</th><th>Secret</th><th>Actions</th></tr></thead><tbody>
+          ${state.variables.map((v) => `
+            <tr>
+              <td><strong>${esc(v.key)}</strong></td>
+              <td><code>{{$vars.${esc(v.key)}}}</code></td>
+              <td><code>${esc(v.value)}</code></td>
+              <td>${v.is_secret ? "Yes" : "No"}</td>
+              <td><button class="btn btn-sm btn-danger" data-del-var="${esc(v.id)}" type="button">Delete</button></td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No variables defined.</div>`;
+
+    $("variablesTableWrap").querySelectorAll("[data-del-var]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try { await api(`/api/variables/${b.dataset.delVar}`, { method: "DELETE" }); toast("Variable deleted"); await loadVariablesView(); }
+        catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  function openNewVariableDialog() {
+    openDialog("Upsert Workspace Variable", `
+      <div class="form-group"><label class="form-label">Key</label><input id="dlgVarKey" class="input-ctrl full" placeholder="SLACK_CHANNEL" /></div>
+      <div class="form-group"><label class="form-label">Value</label><input id="dlgVarVal" class="input-ctrl full" /></div>
+      <div class="form-group"><label><input id="dlgVarSecret" type="checkbox" /> Mask as secret</label></div>
+      <button id="dlgVarSave" class="btn btn-coral btn-block" type="button">Save Variable</button>
+    `);
+    $("dlgVarSave").addEventListener("click", async () => {
+      try {
+        await api("/api/variables", {
+          method: "POST",
+          body: JSON.stringify({ key: $("dlgVarKey").value, value: $("dlgVarVal").value, is_secret: $("dlgVarSecret").checked }),
+        });
+        closeDialog();
+        toast("Variable saved");
+        await loadVariablesView();
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
+  // ---------------- DATA TABLES ----------------
+  async function loadTablesView() {
+    state.tables = await api("/api/tables");
+    $("tablesListWrap").innerHTML = state.tables.length
+      ? `<table class="data-table"><thead><tr><th>Name</th><th>Columns</th><th>Actions</th></tr></thead><tbody>
+          ${state.tables.map((t) => `
+            <tr class="${t.id === state.selectedTableId ? "selected" : ""}" style="cursor:pointer" data-sel-tbl="${esc(t.id)}">
+              <td><strong>${esc(t.name)}</strong></td>
+              <td class="muted-sm">${esc(JSON.stringify(t.columns))}</td>
+              <td><button class="btn btn-sm btn-danger" data-del-tbl="${esc(t.id)}" type="button">Delete</button></td>
+            </tr>
+          `).join("")}
+        </tbody></table>`
+      : `<div class="empty-state">No Data Tables yet.</div>`;
+
+    $("tablesListWrap").querySelectorAll("[data-sel-tbl]").forEach((tr) => {
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        state.selectedTableId = tr.dataset.selTbl;
+        loadTablesView();
+      });
+    });
+    $("tablesListWrap").querySelectorAll("[data-del-tbl]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!confirm("Delete table and all rows?")) return;
+        try { await api(`/api/tables/${b.dataset.delTbl}`, { method: "DELETE" }); state.selectedTableId = null; await loadTablesView(); }
+        catch (err) { toast(err.message, true); }
+      });
+    });
+
+    const activeTbl = state.tables.find((t) => t.id === state.selectedTableId) || state.tables[0];
+    if (activeTbl) {
+      state.selectedTableId = activeTbl.id;
+      const rows = await api(`/api/tables/${activeTbl.id}/rows`);
+      $("tableRowsWrap").innerHTML = `
+        <div class="panel-card-head">
+          <h3>Rows: ${esc(activeTbl.name)}</h3>
+          <button id="insertRowBtn" class="btn btn-sm btn-coral" type="button">+ Insert Row</button>
+        </div>
+        ${rows.length ? `<table class="data-table"><thead><tr><th>Data JSON</th><th>Created</th><th>Action</th></tr></thead><tbody>
+          ${rows.map((r) => `
+            <tr>
+              <td><code>${esc(JSON.stringify(r.data))}</code></td>
+              <td class="muted-sm">${esc(r.created_at)}</td>
+              <td><button class="btn btn-sm btn-danger" data-del-row="${esc(r.id)}" type="button">&times;</button></td>
+            </tr>
+          `).join("")}
+        </tbody></table>` : `<div class="empty-state">No rows in "${esc(activeTbl.name)}".</div>`}
+      `;
+      $("insertRowBtn").addEventListener("click", () => {
+        openDialog(`Insert Row into ${activeTbl.name}`, `
+          <div class="form-group"><label class="form-label">Row JSON</label><textarea id="dlgRowJson" class="code-textarea">{"name":"Ada","status":"active"}</textarea></div>
+          <button id="dlgRowSave" class="btn btn-coral btn-block" type="button">Insert Row</button>
+        `);
+        $("dlgRowSave").addEventListener("click", async () => {
+          try {
+            await api(`/api/tables/${activeTbl.id}/rows`, { method: "POST", body: JSON.stringify({ data: JSON.parse($("dlgRowJson").value) }) });
+            closeDialog();
+            toast("Row inserted");
+            await loadTablesView();
+          } catch (err) { toast(err.message, true); }
+        });
+      });
+      $("tableRowsWrap").querySelectorAll("[data-del-row]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          try { await api(`/api/tables/${activeTbl.id}/rows/${b.dataset.delRow}`, { method: "DELETE" }); await loadTablesView(); }
+          catch (err) { toast(err.message, true); }
+        });
+      });
+    } else {
+      $("tableRowsWrap").innerHTML = `<div class="empty-state">Create or select a Data Table.</div>`;
+    }
+  }
+
+  function openNewTableDialog() {
+    openDialog("Create Data Table", `
+      <div class="form-group"><label class="form-label">Table Name</label><input id="dlgTblName" class="input-ctrl full" placeholder="events" /></div>
+      <div class="form-group"><label class="form-label">Columns (comma-separated)</label><input id="dlgTblCols" class="input-ctrl full" value="name, status, notes" /></div>
+      <button id="dlgTblSave" class="btn btn-coral btn-block" type="button">Create Table</button>
+    `);
+    $("dlgTblSave").addEventListener("click", async () => {
+      const cols = $("dlgTblCols").value.split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        const tbl = await api("/api/tables", { method: "POST", body: JSON.stringify({ name: $("dlgTblName").value, columns: cols }) });
+        state.selectedTableId = tbl.id;
+        closeDialog();
+        toast("Table created");
+        await loadTablesView();
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+
+  // ---------------- TEMPLATES ----------------
+  async function loadTemplatesView() {
+    state.templates = await api("/api/templates");
+    $("templatesGrid").innerHTML = state.templates.map((t) => `
+      <div class="template-card">
+        <div>
+          <span class="badge badge-muted">${esc(t.category)}</span>
+          <h3>${esc(t.name)}</h3>
+          <p>${esc(t.description)}</p>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div>${(t.tags || []).map((tg) => `<span class="badge badge-muted">${esc(tg)}</span>`).join(" ")}</div>
+          <button class="btn btn-sm btn-coral" data-use-tpl="${esc(t.id)}" type="button">Use Template</button>
+        </div>
+      </div>
+    `).join("");
+
+    $("templatesGrid").querySelectorAll("[data-use-tpl]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        try {
+          const created = await api(`/api/templates/${b.dataset.useTpl}/use`, { method: "POST" });
+          state.workflows = await api("/api/workflows");
+          toast("Template cloned into workspace");
+          await openWorkflowInEditor(created.id);
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ---------------- USERS & SETTINGS ----------------
+  async function loadSettingsView() {
+    const ws = state.workspaces.find((w) => w.id === state.workspaceId);
+    $("wsSettingsName").value = ws?.name || "";
+    $("wsSettingsJson").value = JSON.stringify(ws?.settings || {}, null, 2);
+
+    state.users = await api("/api/users");
+    $("usersTableWrap").innerHTML = `
+      <table class="data-table"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Created</th><th>Action</th></tr></thead><tbody>
+        ${state.users.map((u) => `
+          <tr>
+            <td><strong>${esc(u.name)}</strong></td>
+            <td>${esc(u.email)}</td>
+            <td>
+              <select class="input-ctrl" style="height:28px;" data-user-role="${esc(u.id)}">
+                ${["owner", "admin", "editor", "viewer"].map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}
+              </select>
+            </td>
+            <td class="muted-sm">${esc(u.created_at)}</td>
+            <td><button class="btn btn-sm btn-danger" data-del-user="${esc(u.id)}" type="button" ${u.id === state.user?.id ? "disabled" : ""}>Remove</button></td>
+          </tr>
+        `).join("")}
+      </tbody></table>
+    `;
+
+    $("usersTableWrap").querySelectorAll("[data-user-role]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await api(`/api/users/${sel.dataset.userRole}/role`, { method: "PUT", body: JSON.stringify({ role: sel.value }) });
+          toast("Updated user role");
+          await bootstrapSession();
+        } catch (err) { toast(err.message, true); await loadSettingsView(); }
+      });
+    });
+
+    $("usersTableWrap").querySelectorAll("[data-del-user]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!confirm("Delete this user?")) return;
+        try { await api(`/api/users/${b.dataset.delUser}`, { method: "DELETE" }); toast("User removed"); await loadSettingsView(); }
+        catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+
+  // ---------------- DIALOG HELPERS ----------------
+  function openDialog(title, html) {
+    $("dialogTitle").textContent = title;
+    $("dialogBody").innerHTML = html;
+    $("dialogBackdrop").classList.add("open");
+  }
+
+  function closeDialog() {
+    $("dialogBackdrop").classList.remove("open");
+  }
+
+  // ---------------- EVENT WIRING ----------------
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+  document.querySelectorAll("[data-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.goto));
+  });
+
+  $("workspaceSelect").addEventListener("change", async (e) => {
+    state.workspaceId = e.target.value;
+    localStorage.setItem("rf_workspace_id", state.workspaceId);
+    await loadAllWorkspaceData();
+    toast("Switched workspace");
+  });
+
+  $("newWorkspaceBtn").addEventListener("click", () => {
+    openDialog("Create Workspace", `
+      <div class="form-group"><label class="form-label">Workspace Name</label><input id="dlgWsName" class="input-ctrl full" placeholder="Production Ops" /></div>
+      <button id="dlgWsCreate" class="btn btn-coral btn-block" type="button">Create Workspace</button>
+    `);
+    $("dlgWsCreate").addEventListener("click", async () => {
+      try {
+        const ws = await api("/api/workspaces", { method: "POST", body: JSON.stringify({ name: $("dlgWsName").value }) });
+        state.workspaceId = ws.id;
+        localStorage.setItem("rf_workspace_id", ws.id);
+        closeDialog();
+        await bootstrapSession();
+        toast("Workspace created");
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+
+  // Auth handlers
+  $("authToggleModeBtn").addEventListener("click", () => {
+    state.authMode = state.authMode === "login" ? "register" : "login";
+    $("authRegisterNameGroup").classList.toggle("hidden", state.authMode === "login");
+    $("authTitle").textContent = state.authMode === "login" ? "Sign in to Workspace" : "Create RustFlow Account";
+    $("authSubmitBtn").textContent = state.authMode === "login" ? "Sign In" : "Create Account";
+    $("authToggleModeBtn").textContent = state.authMode === "login" ? "Create new account instead" : "Already have an account? Sign In";
+  });
+
+  $("authSubmitBtn").addEventListener("click", async () => {
+    try {
+      if (state.authMode === "login") {
+        await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: $("authEmailInput").value, password: $("authPassInput").value }) });
+      } else {
+        await api("/api/auth/register", { method: "POST", body: JSON.stringify({ name: $("authNameInput").value, email: $("authEmailInput").value, password: $("authPassInput").value }) });
+      }
+      await bootstrapSession();
+      toast("Signed in");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("logoutBtn").addEventListener("click", async () => {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    state.user = null;
+    showAuthOverlay();
+  });
+
+  // Workflow triggers
+  $("sidebarCreateWorkflowBtn").addEventListener("click", startNewWorkflowInEditor);
+  $("dashNewWorkflowBtn").addEventListener("click", startNewWorkflowInEditor);
+  $("listNewWorkflowBtn").addEventListener("click", startNewWorkflowInEditor);
+  $("dashBrowseTemplatesBtn").addEventListener("click", () => switchView("templates"));
+  $("wfSearchInput").addEventListener("input", renderWorkflowsTable);
+  $("wfFilterStatus").addEventListener("change", renderWorkflowsTable);
+
+  $("importWorkflowBtn").addEventListener("click", () => {
+    openDialog("Import Workflow JSON", `
+      <div class="form-group"><label class="form-label">Paste Workflow JSON</label><textarea id="dlgImportJson" class="code-textarea" style="min-height:180px;"></textarea></div>
+      <button id="dlgImportGo" class="btn btn-coral btn-block" type="button">Import Workflow</button>
+    `);
+    $("dlgImportGo").addEventListener("click", async () => {
+      try {
+        const parsed = JSON.parse($("dlgImportJson").value);
+        const created = await api("/api/workflows", {
+          method: "POST",
+          body: JSON.stringify({
+            name: parsed.name || "Imported Workflow",
+            description: parsed.description || "",
+            tags: parsed.tags || [],
+            active: false,
+            nodes: parsed.nodes || [],
+            connections: parsed.connections || [],
+            settings: parsed.settings || {},
+          }),
+        });
+        closeDialog();
+        toast("Workflow imported");
+        await openWorkflowInEditor(created.id);
+      } catch (err) { toast("Import failed: " + err.message, true); }
+    });
+  });
+
+  // Editor controls
+  $("editorBackBtn").addEventListener("click", () => switchView("workflows"));
+  $("editorNameInput").addEventListener("input", (e) => { state.editor.name = e.target.value; markEditorDirty(); });
+  $("editorTagsInput").addEventListener("input", (e) => { state.editor.tags = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); markEditorDirty(); });
+  $("editorActiveToggle").addEventListener("change", (e) => { state.editor.active = e.target.checked; $("editorActiveLabel").textContent = e.target.checked ? "Active" : "Inactive"; markEditorDirty(); });
+  $("editorSaveBtn").addEventListener("click", saveEditorWorkflow);
+  $("editorRunBtn").addEventListener("click", executeEditorWorkflow);
+  $("modalExecuteBtn").addEventListener("click", executeEditorWorkflow);
+  $("undoBtn").addEventListener("click", undoEditor);
+  $("redoBtn").addEventListener("click", redoEditor);
+  $("openNodeLibraryBtn").addEventListener("click", () => { state.editor.pendingConnect = null; openNodeLibraryDrawer(); });
+  $("emptyAddFirstNodeBtn").addEventListener("click", () => { state.editor.pendingConnect = null; openNodeLibraryDrawer(); });
+  $("closeNodeLibraryBtn").addEventListener("click", closeNodeLibraryDrawer);
+  $("nodeSearchInput").addEventListener("input", (e) => { state.libSearch = e.target.value; renderNodeLibrary(); });
+
+  $("copyWebhookBtn").addEventListener("click", async () => {
+    if (!state.editor.id) return;
+    const url = `${location.origin}/webhook/${state.editor.id}`;
+    try { await navigator.clipboard.writeText(url); } catch { /* ignore */ }
+    toast(`Copied ${url}`);
+  });
+
+  $("exportWorkflowBtn").addEventListener("click", () => {
+    const data = JSON.stringify({
+      name: state.editor.name,
+      description: state.editor.description,
+      tags: state.editor.tags,
+      nodes: state.editor.nodes,
+      connections: state.editor.connections,
+    }, null, 2);
+    const blob = new Blob([data], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(state.editor.name || "workflow").toLowerCase().replace(/\s+/g, "-")}.json`;
+    a.click();
+  });
+
+  // Canvas pan, zoom, contextmenu
+  $("canvasViewport").addEventListener("pointerdown", (e) => {
+    hideContextMenu();
+    if (e.target.closest(".graph-node") || e.target.closest(".canvas-hud") || e.target.closest(".node-library-drawer") || e.target.closest(".wire-ctrl-g")) return;
+    state.editor.selectedNodeId = null;
+    state.editor.selectedWireId = null;
+    renderNodeSelectionClasses();
+    renderEditorWires();
+
+    $("canvasViewport").classList.add("panning");
+    const sx = e.clientX, sy = e.clientY;
+    const ox = state.editor.panX, oy = state.editor.panY;
+    const onMove = (ev) => {
+      state.editor.panX = ox + (ev.clientX - sx);
+      state.editor.panY = oy + (ev.clientY - sy);
+      updateCanvasTransform();
+    };
+    const onUp = () => {
+      $("canvasViewport").classList.remove("panning");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+
+  $("canvasViewport").addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const rect = $("canvasViewport").getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const factor = e.deltaY < 0 ? 1.09 : 0.91;
+    const nextZoom = Math.max(0.4, Math.min(1.6, state.editor.zoom * factor));
+    state.editor.panX = mx - ((mx - state.editor.panX) / state.editor.zoom) * nextZoom;
+    state.editor.panY = my - ((my - state.editor.panY) / state.editor.zoom) * nextZoom;
+    state.editor.zoom = nextZoom;
+    updateCanvasTransform();
+  }, { passive: false });
+
+  $("canvasViewport").addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".graph-node")) return;
+    e.preventDefault();
+    showCanvasContextMenu(e.clientX, e.clientY, clientToStage(e.clientX, e.clientY));
+  });
+
+  $("zoomInBtn").addEventListener("click", () => { state.editor.zoom = Math.min(1.6, state.editor.zoom * 1.15); updateCanvasTransform(); });
+  $("zoomOutBtn").addEventListener("click", () => { state.editor.zoom = Math.max(0.4, state.editor.zoom / 1.15); updateCanvasTransform(); });
+  $("fitViewBtn").addEventListener("click", fitView);
+  $("tidyLayoutBtn").addEventListener("click", tidyLayout);
+
+  const toggleBottom = () => {
+    const ws = document.querySelector(".editor-workspace");
+    const hidden = ws.classList.toggle("bottom-hidden");
+    $("bottomCollapseBtn").textContent = hidden ? "Show" : "Hide";
+    setTimeout(renderEditorWires, 25);
+  };
+  $("bottomCollapseBtn").addEventListener("click", toggleBottom);
+  $("toggleBottomDrawerBtn").addEventListener("click", toggleBottom);
+
+  document.querySelectorAll(".btab").forEach((b) => {
+    b.addEventListener("click", () => {
+      document.querySelectorAll(".btab").forEach((x) => x.classList.remove("active"));
+      document.querySelectorAll(".btab-panel").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      $(`btab-${b.dataset.btab}`).classList.add("active");
+    });
+  });
+
+  document.querySelectorAll(".msubtab").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.editor.modalSubtab = b.dataset.mtab;
+      renderNodeModal();
+    });
+  });
+
+  $("modalCloseBtn").addEventListener("click", closeNodeModal);
+  $("nodeModalBackdrop").addEventListener("click", (e) => { if (e.target === $("nodeModalBackdrop")) closeNodeModal(); });
+  $("dialogCloseBtn").addEventListener("click", closeDialog);
+  $("dialogBackdrop").addEventListener("click", (e) => { if (e.target === $("dialogBackdrop")) closeDialog(); });
+
+  // Global keyboard shortcuts
+  window.addEventListener("click", (e) => { if (!e.target.closest("#contextMenu")) hideContextMenu(); });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { closeNodeModal(); closeDialog(); hideContextMenu(); closeNodeLibraryDrawer(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && state.view === "editor") {
+      e.preventDefault();
+      saveEditorWorkflow();
+      return;
+    }
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (state.view === "editor") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoEditor(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redoEditor(); }
+      else if (e.key === "Tab") { e.preventDefault(); openNodeLibraryDrawer(); }
+      else if (e.key === "Delete" || e.key === "Backspace") {
+        if (state.editor.selectedWireId) deleteWire(state.editor.selectedWireId);
+        else if (state.editor.selectedNodeId) deleteNode(state.editor.selectedNodeId);
+      }
+    }
+  });
+
+  // Resource page buttons
+  $("execStatusFilter").addEventListener("change", loadGlobalExecutions);
+  $("refreshExecutionsBtn").addEventListener("click", loadGlobalExecutions);
+  $("newCredentialBtn").addEventListener("click", openNewCredentialDialog);
+  $("newVariableBtn").addEventListener("click", openNewVariableDialog);
+  $("newTableBtn").addEventListener("click", openNewTableDialog);
+
+  $("saveWsSettingsBtn").addEventListener("click", async () => {
+    try {
+      const settings = JSON.parse($("wsSettingsJson").value || "{}");
+      await api(`/api/workspaces/${state.workspaceId}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: $("wsSettingsName").value, settings }),
+      });
+      await bootstrapSession();
+      toast("Workspace settings saved");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("emitManualEventBtn").addEventListener("click", async () => {
+    try {
+      const payload = JSON.parse($("manualEventPayload").value || "{}");
+      const res = await api("/api/events/emit", {
+        method: "POST",
+        body: JSON.stringify({ event_name: $("manualEventName").value, payload }),
+      });
+      toast(`Event emitted -> triggered ${res.triggered_workflows} workflow(s)`);
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("newUserBtn").addEventListener("click", () => {
+    openDialog("Add Team Member", `
+      <div class="form-group"><label class="form-label">Name</label><input id="dlgUsrName" class="input-ctrl full" /></div>
+      <div class="form-group"><label class="form-label">Email</label><input id="dlgUsrEmail" class="input-ctrl full" type="email" /></div>
+      <div class="form-group"><label class="form-label">Password (min 6 chars)</label><input id="dlgUsrPass" class="input-ctrl full" type="password" /></div>
+      <div class="form-group"><label class="form-label">Role</label>
+        <select id="dlgUsrRole" class="input-ctrl full"><option value="editor">editor</option><option value="admin">admin</option><option value="viewer">viewer</option></select>
+      </div>
+      <button id="dlgUsrSave" class="btn btn-coral btn-block" type="button">Create User</button>
+    `);
+    $("dlgUsrSave").addEventListener("click", async () => {
+      try {
+        await api("/api/users", {
+          method: "POST",
+          body: JSON.stringify({
+            name: $("dlgUsrName").value,
+            email: $("dlgUsrEmail").value,
+            password: $("dlgUsrPass").value,
+            role: $("dlgUsrRole").value,
+          }),
+        });
+        closeDialog();
+        toast("User created");
+        await loadSettingsView();
+      } catch (err) { toast(err.message, true); }
+    });
+  });
+
+  // Boot
+  bootstrapSession();
+})();

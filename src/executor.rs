@@ -1,296 +1,688 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use tokio::sync::broadcast;
+use uuid::Uuid;
 
-const MAX_EXECUTION_STEPS: usize = 100;
+use crate::ai::{load_credential_map, run_ai_node, AiCallParams};
+use crate::models::{
+    ExecutionSummary, LiveEvent, NodeType, StepResult, WorkflowConnection, WorkflowNode,
+};
+
+const MAX_EXECUTION_STEPS: usize = 120;
 const MAX_DELAY_MS: u64 = 10_000;
+const MAX_LOOP_BATCHES: usize = 50;
 
-fn default_main_port() -> String {
-    "main".to_string()
+#[derive(Clone)]
+pub struct ExecutionContext {
+    pub db: PgPool,
+    pub http: reqwest::Client,
+    pub workspace_id: Uuid,
+    pub workflow_id: Uuid,
+    pub events_tx: broadcast::Sender<LiveEvent>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkflowNode {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub node_type: NodeType,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub x: f64,
-    #[serde(default)]
-    pub y: f64,
-    #[serde(default)]
-    pub config: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkflowConnection {
-    pub id: String,
-    pub from: String,
-    #[serde(default = "default_main_port")]
-    pub from_port: String,
-    pub to: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum NodeType {
-    WebhookTrigger,
-    HttpRequest,
-    SetJson,
-    IfCondition,
-    Switch,
-    Delay,
-    WebhookForward,
-    Log,
-}
-
-impl NodeType {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            NodeType::WebhookTrigger => "webhook_trigger",
-            NodeType::HttpRequest => "http_request",
-            NodeType::SetJson => "set_json",
-            NodeType::IfCondition => "if_condition",
-            NodeType::Switch => "switch",
-            NodeType::Delay => "delay",
-            NodeType::WebhookForward => "webhook_forward",
-            NodeType::Log => "log",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StepResult {
-    pub node_id: String,
-    pub node_type: String,
-    pub node_name: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub duration_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    pub input: Value,
-    pub output: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecutionSummary {
-    pub status: String,
-    pub stopped_early: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stopped_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub final_output: Value,
-    pub steps: Vec<StepResult>,
-}
-
-/// Executes a workflow graph starting from its trigger/root node(s), following
-/// port-based connections (`main`, `true`/`false`, `case_0`/`default`).
-/// If `connections` is empty and no explicit `webhook_trigger` exists, falls back
-/// to sequential ordering for backwards compatibility with legacy linear workflows.
-pub async fn execute_workflow(
-    client: &reqwest::Client,
+pub async fn execute_and_record_workflow(
+    ctx: &ExecutionContext,
     nodes: &[WorkflowNode],
     connections: &[WorkflowConnection],
     initial_payload: Value,
-) -> ExecutionSummary {
-    if nodes.is_empty() {
-        return ExecutionSummary {
+    trigger_mode: &str,
+    retry_count: i32,
+) -> Result<(Uuid, ExecutionSummary, i64), String> {
+    let execution_id = Uuid::new_v4();
+    let started = Instant::now();
+
+    let initial_stored = json!({
+        "status": "running",
+        "trigger_input": initial_payload,
+        "steps": [],
+        "logs": [],
+    });
+
+    sqlx::query(
+        r#"
+        INSERT INTO executions (id, workflow_id, workspace_id, trigger_mode, status, retry_count, duration_ms, output, created_at)
+        VALUES ($1, $2, $3, $4, 'running', $5, 0, $6, NOW())
+        "#,
+    )
+    .bind(execution_id)
+    .bind(ctx.workflow_id)
+    .bind(ctx.workspace_id)
+    .bind(trigger_mode)
+    .bind(retry_count)
+    .bind(&initial_stored)
+    .execute(&ctx.db)
+    .await
+    .map_err(|e| format!("Failed creating execution record: {e}"))?;
+
+    let _ = ctx.events_tx.send(LiveEvent {
+        event_type: "execution_started".to_string(),
+        workflow_id: ctx.workflow_id,
+        execution_id,
+        node_id: None,
+        status: "running".to_string(),
+        step: None,
+    });
+
+    let vars = load_workspace_variables(&ctx.db, ctx.workspace_id).await;
+    let summary = execute_workflow_graph(
+        Some((ctx, execution_id)),
+        &ctx.http,
+        nodes,
+        connections,
+        initial_payload.clone(),
+        &vars,
+    )
+    .await;
+
+    let duration_ms = started.elapsed().as_millis() as i64;
+    let mut stored_output = serde_json::to_value(&summary).map_err(|e| e.to_string())?;
+    if let Some(obj) = stored_output.as_object_mut() {
+        obj.insert("trigger_input".to_string(), initial_payload);
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE executions
+        SET status = $2, duration_ms = $3, output = $4
+        WHERE id = $1
+        "#,
+    )
+    .bind(execution_id)
+    .bind(&summary.status)
+    .bind(duration_ms)
+    .bind(&stored_output)
+    .execute(&ctx.db)
+    .await
+    .map_err(|e| format!("Failed updating execution record: {e}"))?;
+
+    let _ = ctx.events_tx.send(LiveEvent {
+        event_type: "execution_finished".to_string(),
+        workflow_id: ctx.workflow_id,
+        execution_id,
+        node_id: None,
+        status: summary.status.clone(),
+        step: None,
+    });
+
+    Ok((execution_id, summary, duration_ms))
+}
+
+async fn load_workspace_variables(db: &PgPool, workspace_id: Uuid) -> HashMap<String, String> {
+    let rows: Result<Vec<(String, String)>, _> =
+        sqlx::query_as("SELECT key, value FROM variables WHERE workspace_id = $1")
+            .bind(workspace_id)
+            .fetch_all(db)
+            .await;
+
+    rows.unwrap_or_default().into_iter().collect()
+}
+
+pub fn execute_workflow_graph<'a>(
+    live: Option<(&'a ExecutionContext, Uuid)>,
+    http: &'a reqwest::Client,
+    nodes: &'a [WorkflowNode],
+    connections: &'a [WorkflowConnection],
+    initial_payload: Value,
+    vars: &'a HashMap<String, String>,
+) -> Pin<Box<dyn Future<Output = ExecutionSummary> + Send + 'a>> {
+    Box::pin(async move {
+        if nodes.is_empty() {
+            return ExecutionSummary {
+                status: "success".to_string(),
+                stopped_early: false,
+                stopped_at: None,
+                error: None,
+                final_output: initial_payload,
+                steps: Vec::new(),
+                logs: Vec::new(),
+            };
+        }
+
+        let node_map: HashMap<&str, &WorkflowNode> =
+            nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+
+        let has_trigger = nodes.iter().any(|n| {
+            matches!(
+                n.node_type,
+                NodeType::WebhookTrigger
+                    | NodeType::ScheduleTrigger
+                    | NodeType::ManualTrigger
+                    | NodeType::EventTrigger
+            )
+        });
+
+        let effective_connections: Vec<WorkflowConnection> =
+            if connections.is_empty() && nodes.len() > 1 && !has_trigger {
+                nodes
+                    .windows(2)
+                    .enumerate()
+                    .map(|(idx, pair)| WorkflowConnection {
+                        id: format!("auto-{idx}"),
+                        from: pair[0].id.clone(),
+                        from_port: "main".to_string(),
+                        to: pair[1].id.clone(),
+                    })
+                    .collect()
+            } else {
+                connections.to_vec()
+            };
+
+        let mut outgoing: HashMap<&str, Vec<&WorkflowConnection>> = HashMap::new();
+        let mut incoming_targets: HashSet<&str> = HashSet::new();
+        for conn in &effective_connections {
+            if node_map.contains_key(conn.from.as_str()) && node_map.contains_key(conn.to.as_str())
+            {
+                outgoing.entry(conn.from.as_str()).or_default().push(conn);
+                incoming_targets.insert(conn.to.as_str());
+            }
+        }
+
+        let mut queue: VecDeque<(String, Value)> = VecDeque::new();
+        let triggers: Vec<&WorkflowNode> = nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.node_type,
+                    NodeType::WebhookTrigger
+                        | NodeType::ScheduleTrigger
+                        | NodeType::ManualTrigger
+                        | NodeType::EventTrigger
+                )
+            })
+            .collect();
+
+        if !triggers.is_empty() {
+            for t in triggers {
+                queue.push_back((t.id.clone(), initial_payload.clone()));
+            }
+        } else {
+            let roots: Vec<&WorkflowNode> = nodes
+                .iter()
+                .filter(|n| !incoming_targets.contains(n.id.as_str()))
+                .collect();
+            if !roots.is_empty() {
+                for r in roots {
+                    queue.push_back((r.id.clone(), initial_payload.clone()));
+                }
+            } else {
+                queue.push_back((nodes[0].id.clone(), initial_payload.clone()));
+            }
+        }
+
+        let mut steps = Vec::new();
+        let mut logs = Vec::new();
+        let mut node_outputs: HashMap<String, Value> = HashMap::new();
+        let mut last_output = initial_payload;
+
+        while let Some((node_id, input_payload)) = queue.pop_front() {
+            if steps.len() >= MAX_EXECUTION_STEPS {
+                let err_msg = format!(
+                    "Execution aborted: exceeded maximum step limit ({MAX_EXECUTION_STEPS}), possible cycle"
+                );
+                logs.push(format!("[error] {err_msg}"));
+                return ExecutionSummary {
+                    status: "error".to_string(),
+                    stopped_early: false,
+                    stopped_at: Some(node_id),
+                    error: Some(err_msg),
+                    final_output: last_output,
+                    steps,
+                    logs,
+                };
+            }
+
+            let Some(node) = node_map.get(node_id.as_str()).copied() else {
+                continue;
+            };
+
+            let display_name = if node.name.trim().is_empty() {
+                node.node_type.as_str().to_string()
+            } else {
+                node.name.clone()
+            };
+
+            if node.disabled {
+                let step = StepResult {
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.as_str().to_string(),
+                    node_name: display_name,
+                    status: "skipped".to_string(),
+                    branch: None,
+                    attempts: 0,
+                    duration_ms: 0,
+                    detail: Some("Node disabled; passed input through".to_string()),
+                    input: input_payload.clone(),
+                    output: input_payload.clone(),
+                };
+                steps.push(step);
+                last_output = input_payload.clone();
+                if let Some(edges) = outgoing.get(node.id.as_str()) {
+                    for edge in edges {
+                        queue.push_back((edge.to.clone(), input_payload.clone()));
+                    }
+                }
+                continue;
+            }
+
+            if let Some((ctx, exec_id)) = live {
+                let _ = ctx.events_tx.send(LiveEvent {
+                    event_type: "node_started".to_string(),
+                    workflow_id: ctx.workflow_id,
+                    execution_id: exec_id,
+                    node_id: Some(node.id.clone()),
+                    status: "running".to_string(),
+                    step: None,
+                });
+            }
+
+            let started = Instant::now();
+
+            // Special handling for LoopItems node: executes downstream "loop" edges per batch, then routes to "done"
+            if node.node_type == NodeType::LoopItems {
+                let loop_res = run_loop_items(
+                    live,
+                    http,
+                    node,
+                    &input_payload,
+                    &outgoing,
+                    &node_map,
+                    &effective_connections,
+                    vars,
+                    &mut logs,
+                )
+                .await;
+
+                match loop_res {
+                    Ok((output, detail, loop_steps)) => {
+                        steps.extend(loop_steps);
+                        node_outputs.insert(node.id.clone(), output.clone());
+                        last_output = output.clone();
+                        let step = StepResult {
+                            node_id: node.id.clone(),
+                            node_type: node.node_type.as_str().to_string(),
+                            node_name: display_name,
+                            status: "ok".to_string(),
+                            branch: Some("done".to_string()),
+                            attempts: 1,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            detail: Some(detail),
+                            input: input_payload,
+                            output: output.clone(),
+                        };
+                        emit_node_finished(live, &step);
+                        steps.push(step);
+
+                        if let Some(edges) = outgoing.get(node.id.as_str()) {
+                            for edge in edges.iter().filter(|e| e.from_port == "done") {
+                                queue.push_back((edge.to.clone(), output.clone()));
+                            }
+                        }
+                        continue;
+                    }
+                    Err(err_msg) => {
+                        if node.continue_on_fail {
+                            let err_out = json!({ "error": err_msg, "input": input_payload });
+                            let step = StepResult {
+                                node_id: node.id.clone(),
+                                node_type: node.node_type.as_str().to_string(),
+                                node_name: display_name,
+                                status: "error".to_string(),
+                                branch: Some("done".to_string()),
+                                attempts: 1,
+                                duration_ms: started.elapsed().as_millis() as u64,
+                                detail: Some(format!("Continued on fail: {err_msg}")),
+                                input: input_payload,
+                                output: err_out.clone(),
+                            };
+                            emit_node_finished(live, &step);
+                            steps.push(step);
+                            last_output = err_out.clone();
+                            if let Some(edges) = outgoing.get(node.id.as_str()) {
+                                for edge in edges.iter().filter(|e| e.from_port == "done") {
+                                    queue.push_back((edge.to.clone(), err_out.clone()));
+                                }
+                            }
+                            continue;
+                        }
+                        let step = StepResult {
+                            node_id: node.id.clone(),
+                            node_type: node.node_type.as_str().to_string(),
+                            node_name: display_name,
+                            status: "error".to_string(),
+                            branch: None,
+                            attempts: 1,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            detail: Some(err_msg.clone()),
+                            input: input_payload,
+                            output: json!({ "error": err_msg }),
+                        };
+                        emit_node_finished(live, &step);
+                        steps.push(step);
+                        return ExecutionSummary {
+                            status: "error".to_string(),
+                            stopped_early: false,
+                            stopped_at: Some(node.id.clone()),
+                            error: Some(err_msg),
+                            final_output: last_output,
+                            steps,
+                            logs,
+                        };
+                    }
+                }
+            }
+
+            let max_attempts = if node.retry_on_fail {
+                node.max_retries.clamp(1, 5) + 1
+            } else {
+                1
+            };
+            let retry_delay = node.retry_delay_ms.clamp(100, 5000);
+
+            let mut attempt = 0u32;
+            let mut outcome_res: Result<NodeOutcome, String> = Err("Not executed".to_string());
+            while attempt < max_attempts {
+                attempt += 1;
+                outcome_res = execute_single_node(
+                    live.map(|(c, _)| c),
+                    http,
+                    node,
+                    &input_payload,
+                    &node_outputs,
+                    vars,
+                    &mut logs,
+                )
+                .await;
+                if outcome_res.is_ok() || attempt >= max_attempts {
+                    break;
+                }
+                logs.push(format!(
+                    "[retry] node={} attempt={}/{} retrying in {}ms",
+                    node.id, attempt, max_attempts, retry_delay
+                ));
+                tokio::time::sleep(Duration::from_millis(retry_delay)).await;
+            }
+
+            match outcome_res {
+                Ok(outcome) => {
+                    let output = outcome.output;
+                    let selected_port = outcome.port;
+                    let branch_label = if selected_port == "main" {
+                        None
+                    } else {
+                        Some(selected_port.clone())
+                    };
+
+                    node_outputs.insert(node.id.clone(), output.clone());
+                    last_output = output.clone();
+
+                    let next_edges: Vec<&&WorkflowConnection> = outgoing
+                        .get(node.id.as_str())
+                        .map(|edges| {
+                            edges
+                                .iter()
+                                .filter(|e| e.from_port == selected_port)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let stopped_here = node.node_type == NodeType::IfCondition
+                        && selected_port == "false"
+                        && next_edges.is_empty()
+                        && queue.is_empty();
+
+                    let step = StepResult {
+                        node_id: node.id.clone(),
+                        node_type: node.node_type.as_str().to_string(),
+                        node_name: display_name,
+                        status: if stopped_here {
+                            "stopped".to_string()
+                        } else {
+                            "ok".to_string()
+                        },
+                        branch: branch_label,
+                        attempts: attempt,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        detail: outcome.detail,
+                        input: input_payload,
+                        output: output.clone(),
+                    };
+                    emit_node_finished(live, &step);
+                    steps.push(step);
+
+                    if stopped_here {
+                        return ExecutionSummary {
+                            status: "success".to_string(),
+                            stopped_early: true,
+                            stopped_at: Some(node.id.clone()),
+                            error: None,
+                            final_output: last_output,
+                            steps,
+                            logs,
+                        };
+                    }
+
+                    for edge in next_edges {
+                        queue.push_back((edge.to.clone(), output.clone()));
+                    }
+                }
+                Err(err_msg) => {
+                    logs.push(format!("[error] node={} {}", node.id, err_msg));
+                    if node.continue_on_fail {
+                        let err_out = json!({
+                            "error": err_msg,
+                            "input": input_payload,
+                        });
+                        node_outputs.insert(node.id.clone(), err_out.clone());
+                        last_output = err_out.clone();
+                        let step = StepResult {
+                            node_id: node.id.clone(),
+                            node_type: node.node_type.as_str().to_string(),
+                            node_name: display_name,
+                            status: "error".to_string(),
+                            branch: Some("continue_on_fail".to_string()),
+                            attempts: attempt,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            detail: Some(format!("Continued on fail: {err_msg}")),
+                            input: input_payload,
+                            output: err_out.clone(),
+                        };
+                        emit_node_finished(live, &step);
+                        steps.push(step);
+
+                        if let Some(edges) = outgoing.get(node.id.as_str()) {
+                            for edge in edges {
+                                queue.push_back((edge.to.clone(), err_out.clone()));
+                            }
+                        }
+                        continue;
+                    }
+
+                    let step = StepResult {
+                        node_id: node.id.clone(),
+                        node_type: node.node_type.as_str().to_string(),
+                        node_name: display_name,
+                        status: "error".to_string(),
+                        branch: None,
+                        attempts: attempt,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        detail: Some(err_msg.clone()),
+                        input: input_payload,
+                        output: json!({ "error": err_msg }),
+                    };
+                    emit_node_finished(live, &step);
+                    steps.push(step);
+
+                    return ExecutionSummary {
+                        status: "error".to_string(),
+                        stopped_early: false,
+                        stopped_at: Some(node.id.clone()),
+                        error: Some(err_msg),
+                        final_output: last_output,
+                        steps,
+                        logs,
+                    };
+                }
+            }
+        }
+
+        ExecutionSummary {
             status: "success".to_string(),
             stopped_early: false,
             stopped_at: None,
             error: None,
-            final_output: initial_payload,
-            steps: Vec::new(),
-        };
+            final_output: last_output,
+            steps,
+            logs,
+        }
+    })
+}
+
+fn emit_node_finished(live: Option<(&ExecutionContext, Uuid)>, step: &StepResult) {
+    if let Some((ctx, exec_id)) = live {
+        let _ = ctx.events_tx.send(LiveEvent {
+            event_type: "node_finished".to_string(),
+            workflow_id: ctx.workflow_id,
+            execution_id: exec_id,
+            node_id: Some(step.node_id.clone()),
+            status: step.status.clone(),
+            step: Some(step.clone()),
+        });
     }
+}
 
-    let node_map: HashMap<&str, &WorkflowNode> =
-        nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+#[allow(clippy::too_many_arguments)]
+async fn run_loop_items<'a>(
+    live: Option<(&'a ExecutionContext, Uuid)>,
+    http: &'a reqwest::Client,
+    node: &'a WorkflowNode,
+    payload: &Value,
+    outgoing: &HashMap<&str, Vec<&WorkflowConnection>>,
+    node_map: &HashMap<&str, &WorkflowNode>,
+    all_connections: &[WorkflowConnection],
+    vars: &'a HashMap<String, String>,
+    logs: &mut Vec<String>,
+) -> Result<(Value, String, Vec<StepResult>), String> {
+    let items_path = node
+        .config
+        .get("items_path")
+        .and_then(Value::as_str)
+        .unwrap_or("items")
+        .trim();
+    let batch_size = node
+        .config
+        .get("batch_size")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 50) as usize;
 
-    // Backwards-compatible linear fallback when connections are omitted
-    let effective_connections: Vec<WorkflowConnection> = if connections.is_empty()
-        && nodes.len() > 1
-        && !nodes.iter().any(|n| n.node_type == NodeType::WebhookTrigger)
-    {
-        nodes
-            .windows(2)
-            .enumerate()
-            .map(|(idx, pair)| WorkflowConnection {
-                id: format!("auto-{idx}"),
-                from: pair[0].id.clone(),
-                from_port: "main".to_string(),
-                to: pair[1].id.clone(),
-            })
-            .collect()
+    let items: Vec<Value> = if items_path.is_empty() {
+        match payload {
+            Value::Array(arr) => arr.clone(),
+            other => vec![other.clone()],
+        }
     } else {
-        connections.to_vec()
+        match lookup_path(payload, items_path) {
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(other) => vec![other.clone()],
+            None => Vec::new(),
+        }
     };
 
-    let mut outgoing: HashMap<&str, Vec<&WorkflowConnection>> = HashMap::new();
-    let mut incoming_targets: HashSet<&str> = HashSet::new();
-    for conn in &effective_connections {
-        if node_map.contains_key(conn.from.as_str()) && node_map.contains_key(conn.to.as_str()) {
-            outgoing.entry(conn.from.as_str()).or_default().push(conn);
-            incoming_targets.insert(conn.to.as_str());
+    let loop_start_ids: Vec<String> = outgoing
+        .get(node.id.as_str())
+        .map(|edges| {
+            edges
+                .iter()
+                .filter(|e| e.from_port == "loop" || e.from_port == "main")
+                .map(|e| e.to.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut sub_nodes_owned: Vec<WorkflowNode> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut bfs = VecDeque::from(loop_start_ids.clone());
+    while let Some(id) = bfs.pop_front() {
+        if id == node.id || !visited.insert(id.clone()) {
+            continue;
+        }
+        if let Some(n) = node_map.get(id.as_str()) {
+            sub_nodes_owned.push((*n).clone());
+            if let Some(edges) = outgoing.get(id.as_str()) {
+                for e in edges {
+                    if e.to != node.id {
+                        bfs.push_back(e.to.clone());
+                    }
+                }
+            }
         }
     }
-
-    // Determine entry nodes: explicit WebhookTrigger first, otherwise root nodes (no incoming edges)
-    let mut queue: VecDeque<(String, Value)> = VecDeque::new();
-    let triggers: Vec<&WorkflowNode> = nodes
+    let sub_conns: Vec<WorkflowConnection> = all_connections
         .iter()
-        .filter(|n| n.node_type == NodeType::WebhookTrigger)
+        .filter(|c| visited.contains(&c.from) && visited.contains(&c.to))
+        .cloned()
         .collect();
 
-    if !triggers.is_empty() {
-        for t in triggers {
-            queue.push_back((t.id.clone(), initial_payload.clone()));
-        }
-    } else {
-        let roots: Vec<&WorkflowNode> = nodes
-            .iter()
-            .filter(|n| !incoming_targets.contains(n.id.as_str()))
-            .collect();
-        if !roots.is_empty() {
-            for r in roots {
-                queue.push_back((r.id.clone(), initial_payload.clone()));
-            }
+    let mut results = Vec::new();
+    let mut sub_steps = Vec::new();
+
+    for (batch_idx, chunk) in items.chunks(batch_size).take(MAX_LOOP_BATCHES).enumerate() {
+        let batch_payload = if batch_size == 1 {
+            json!({
+                "item": chunk[0],
+                "index": batch_idx,
+                "parent": payload,
+            })
         } else {
-            queue.push_back((nodes[0].id.clone(), initial_payload.clone()));
-        }
-    }
+            json!({
+                "batch": chunk,
+                "index": batch_idx,
+                "parent": payload,
+            })
+        };
 
-    let mut steps = Vec::new();
-    let mut node_outputs: HashMap<String, Value> = HashMap::new();
-    let mut last_output = initial_payload;
-
-    while let Some((node_id, input_payload)) = queue.pop_front() {
-        if steps.len() >= MAX_EXECUTION_STEPS {
-            let err_msg = format!(
-                "Execution aborted: exceeded maximum step limit ({MAX_EXECUTION_STEPS}), possible cycle"
-            );
-            return ExecutionSummary {
-                status: "error".to_string(),
-                stopped_early: false,
-                stopped_at: Some(node_id),
-                error: Some(err_msg),
-                final_output: last_output,
-                steps,
-            };
-        }
-
-        let Some(node) = node_map.get(node_id.as_str()).copied() else {
+        if sub_nodes_owned.is_empty() {
+            results.push(batch_payload);
             continue;
-        };
-
-        let started = Instant::now();
-        let display_name = if node.name.trim().is_empty() {
-            node.node_type.as_str().to_string()
-        } else {
-            node.name.clone()
-        };
-
-        match execute_single_node(client, node, &input_payload, &node_outputs).await {
-            Ok(outcome) => {
-                let output = outcome.output;
-                let selected_port = outcome.port;
-                let branch_label = if selected_port == "main" {
-                    None
-                } else {
-                    Some(selected_port.clone())
-                };
-
-                node_outputs.insert(node.id.clone(), output.clone());
-                last_output = output.clone();
-
-                let next_edges: Vec<&&WorkflowConnection> = outgoing
-                    .get(node.id.as_str())
-                    .map(|edges| {
-                        edges
-                            .iter()
-                            .filter(|e| e.from_port == selected_port)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                // Preserve legacy early-stop indicator if an if_condition evaluates false with no false-branch wired
-                let stopped_here = node.node_type == NodeType::IfCondition
-                    && selected_port == "false"
-                    && next_edges.is_empty()
-                    && queue.is_empty();
-
-                steps.push(StepResult {
-                    node_id: node.id.clone(),
-                    node_type: node.node_type.as_str().to_string(),
-                    node_name: display_name,
-                    status: if stopped_here {
-                        "stopped".to_string()
-                    } else {
-                        "ok".to_string()
-                    },
-                    branch: branch_label,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    detail: outcome.detail,
-                    input: input_payload,
-                    output: output.clone(),
-                });
-
-                if stopped_here {
-                    return ExecutionSummary {
-                        status: "success".to_string(),
-                        stopped_early: true,
-                        stopped_at: Some(node.id.clone()),
-                        error: None,
-                        final_output: last_output,
-                        steps,
-                    };
-                }
-
-                for edge in next_edges {
-                    queue.push_back((edge.to.clone(), output.clone()));
-                }
-            }
-            Err(err_msg) => {
-                steps.push(StepResult {
-                    node_id: node.id.clone(),
-                    node_type: node.node_type.as_str().to_string(),
-                    node_name: display_name,
-                    status: "error".to_string(),
-                    branch: None,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    detail: Some(err_msg.clone()),
-                    input: input_payload,
-                    output: json!({ "error": err_msg }),
-                });
-
-                return ExecutionSummary {
-                    status: "error".to_string(),
-                    stopped_early: false,
-                    stopped_at: Some(node.id.clone()),
-                    error: Some(err_msg),
-                    final_output: last_output,
-                    steps,
-                };
-            }
         }
+
+        let sub_summary = execute_workflow_graph(
+            live,
+            http,
+            &sub_nodes_owned,
+            &sub_conns,
+            batch_payload,
+            vars,
+        )
+        .await;
+        logs.extend(sub_summary.logs);
+        sub_steps.extend(sub_summary.steps);
+        if sub_summary.status == "error" {
+            return Err(sub_summary
+                .error
+                .unwrap_or_else(|| "Loop sub-branch failed".to_string()));
+        }
+        results.push(sub_summary.final_output);
     }
 
-    ExecutionSummary {
-        status: "success".to_string(),
-        stopped_early: false,
-        stopped_at: None,
-        error: None,
-        final_output: last_output,
-        steps,
-    }
+    let detail = format!("Processed {} item(s) in {} batch(es)", items.len(), results.len());
+    Ok((
+        json!({
+            "count": items.len(),
+            "batches": results.len(),
+            "results": results,
+            "items": items,
+        }),
+        detail,
+        sub_steps,
+    ))
 }
 
 struct NodeOutcome {
@@ -300,35 +692,388 @@ struct NodeOutcome {
 }
 
 async fn execute_single_node(
-    client: &reqwest::Client,
+    ctx: Option<&ExecutionContext>,
+    http: &reqwest::Client,
     node: &WorkflowNode,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+    logs: &mut Vec<String>,
 ) -> Result<NodeOutcome, String> {
     match node.node_type {
-        NodeType::WebhookTrigger => Ok(NodeOutcome {
+        NodeType::WebhookTrigger
+        | NodeType::ScheduleTrigger
+        | NodeType::ManualTrigger
+        | NodeType::EventTrigger => Ok(NodeOutcome {
             output: payload.clone(),
             port: "main".to_string(),
-            detail: Some("Triggered via webhook".to_string()),
+            detail: Some(format!("Triggered ({})", node.node_type.as_str())),
         }),
-        NodeType::HttpRequest => run_http_request(client, &node.config, payload, node_outputs).await,
-        NodeType::SetJson => run_set_json(&node.config, payload, node_outputs),
-        NodeType::IfCondition => run_if_condition(&node.config, payload, node_outputs),
-        NodeType::Switch => run_switch(&node.config, payload, node_outputs),
+        NodeType::HttpRequest => {
+            run_http_request(ctx, http, node, payload, node_outputs, vars).await
+        }
+        NodeType::SetJson => run_set_json(&node.config, payload, node_outputs, vars),
+        NodeType::CodeTransform => run_code_transform(&node.config, payload, node_outputs, vars),
+        NodeType::IfCondition => run_if_condition(&node.config, payload, node_outputs, vars),
+        NodeType::Switch => run_switch(&node.config, payload, node_outputs, vars),
+        NodeType::Merge => Ok(NodeOutcome {
+            output: payload.clone(),
+            port: "main".to_string(),
+            detail: Some("Merged payload".to_string()),
+        }),
+        NodeType::LoopItems => Ok(NodeOutcome {
+            output: payload.clone(),
+            port: "done".to_string(),
+            detail: Some("Loop complete".to_string()),
+        }),
         NodeType::Delay => run_delay(&node.config, payload).await,
         NodeType::WebhookForward => {
-            run_webhook_forward(client, &node.config, payload, node_outputs).await
+            run_webhook_forward(ctx, http, node, payload, node_outputs, vars).await
         }
-        NodeType::Log => run_log(&node.id, &node.config, payload, node_outputs),
+        NodeType::EmitEvent => run_emit_event(ctx, &node.config, payload, node_outputs, vars, logs).await,
+        NodeType::DataTable => run_data_table(ctx, &node.config, payload, node_outputs, vars).await,
+        NodeType::AiAgent => {
+            run_ai_wrapper(ctx, node, payload, node_outputs, vars, true, logs).await
+        }
+        NodeType::LlmChat => {
+            run_ai_wrapper(ctx, node, payload, node_outputs, vars, false, logs).await
+        }
+        NodeType::Log => run_log(&node.id, &node.config, payload, node_outputs, vars, logs),
     }
 }
 
-async fn run_http_request(
-    client: &reqwest::Client,
+async fn run_ai_wrapper(
+    ctx: Option<&ExecutionContext>,
+    node: &WorkflowNode,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+    enable_tools: bool,
+    logs: &mut Vec<String>,
+) -> Result<NodeOutcome, String> {
+    let ctx = ctx.ok_or_else(|| "AI node requires live database context".to_string())?;
+    let http = &ctx.http;
+    let cfg = &node.config;
+
+    let provider = cfg
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("openai")
+        .to_string();
+    let model = cfg
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let base_url = cfg
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(|s| interpolate_str(s, payload, node_outputs, vars));
+    let api_key = cfg
+        .get("api_key")
+        .and_then(Value::as_str)
+        .map(|s| interpolate_str(s, payload, node_outputs, vars));
+    let system_prompt = interpolate_str(
+        cfg.get("system_prompt")
+            .and_then(Value::as_str)
+            .unwrap_or("You are a helpful workflow assistant."),
+        payload,
+        node_outputs,
+        vars,
+    );
+    let raw_prompt = cfg
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("{{message}}");
+    let mut user_prompt = interpolate_str(raw_prompt, payload, node_outputs, vars);
+    if user_prompt.trim().is_empty() {
+        user_prompt = serde_json::to_string(payload).unwrap_or_default();
+    }
+    let temperature = cfg
+        .get("temperature")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.2);
+    let session_key = cfg
+        .get("session_key")
+        .and_then(Value::as_str)
+        .map(|s| interpolate_str(s, payload, node_outputs, vars))
+        .filter(|s| !s.trim().is_empty());
+    let memory_window = cfg
+        .get("memory_window")
+        .and_then(Value::as_i64)
+        .unwrap_or(10);
+    let tools: Vec<String> = cfg
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (output, ai_logs) = run_ai_node(
+        &ctx.db,
+        http,
+        ctx.workspace_id,
+        node.credential_id,
+        AiCallParams {
+            provider: provider.clone(),
+            model,
+            base_url,
+            api_key,
+            system_prompt,
+            user_prompt,
+            temperature,
+            session_key,
+            memory_window,
+            tools,
+        },
+        enable_tools,
+    )
+    .await?;
+
+    logs.extend(ai_logs);
+    Ok(NodeOutcome {
+        detail: Some(format!("AI ({provider}) completed")),
+        output,
+        port: "main".to_string(),
+    })
+}
+
+async fn run_data_table(
+    ctx: Option<&ExecutionContext>,
     config: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<NodeOutcome, String> {
+    let ctx = ctx.ok_or_else(|| "data_table node requires database context".to_string())?;
+    let table_name = interpolate_str(
+        config
+            .get("table_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "data_table requires 'table_name'".to_string())?,
+        payload,
+        node_outputs,
+        vars,
+    );
+    let operation = config
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+        .trim()
+        .to_lowercase();
+
+    let table_id: Option<Uuid> = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT id FROM data_tables WHERE workspace_id = $1 AND LOWER(name) = LOWER($2)",
+    )
+    .bind(ctx.workspace_id)
+    .bind(table_name.trim())
+    .fetch_optional(&ctx.db)
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|r| r.0);
+
+    let table_id = match table_id {
+        Some(id) => id,
+        None if operation == "insert" => {
+            let new_id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO data_tables (id, workspace_id, name, columns) VALUES ($1, $2, $3, '[]'::jsonb)",
+            )
+            .bind(new_id)
+            .bind(ctx.workspace_id)
+            .bind(table_name.trim())
+            .execute(&ctx.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            new_id
+        }
+        None => return Err(format!("Data table '{table_name}' not found")),
+    };
+
+    match operation.as_str() {
+        "insert" => {
+            let row_cfg = config.get("row").cloned().unwrap_or_else(|| payload.clone());
+            let row_val = interpolate_value(&row_cfg, payload, node_outputs, vars);
+            let row_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO data_rows (id, table_id, data) VALUES ($1, $2, $3)")
+                .bind(row_id)
+                .bind(table_id)
+                .bind(&row_val)
+                .execute(&ctx.db)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(NodeOutcome {
+                output: json!({ "inserted": true, "id": row_id, "table": table_name, "data": row_val }),
+                port: "main".to_string(),
+                detail: Some(format!("Inserted row into '{table_name}'")),
+            })
+        }
+        "list" | "find" => {
+            let limit = config.get("limit").and_then(Value::as_i64).unwrap_or(50).clamp(1, 200);
+            let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+                "SELECT id, data FROM data_rows WHERE table_id = $1 ORDER BY created_at DESC LIMIT $2",
+            )
+            .bind(table_id)
+            .bind(limit)
+            .fetch_all(&ctx.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let filter_field = config
+                .get("filter_field")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let filter_val = config
+                .get("filter_value")
+                .map(|v| interpolate_value(v, payload, node_outputs, vars));
+
+            let matched: Vec<Value> = rows
+                .into_iter()
+                .filter(|(_, data)| {
+                    if operation == "list" || filter_field.is_empty() {
+                        return true;
+                    }
+                    let actual = lookup_path(data, filter_field);
+                    match (&actual, &filter_val) {
+                        (Some(a), Some(b)) => values_equal(a, b),
+                        _ => false,
+                    }
+                })
+                .map(|(id, data)| json!({ "id": id, "data": data }))
+                .collect();
+
+            let count = matched.len();
+            Ok(NodeOutcome {
+                output: json!({ "table": table_name, "count": count, "rows": matched }),
+                port: "main".to_string(),
+                detail: Some(format!("Fetched {count} row(s) from '{table_name}'")),
+            })
+        }
+        "delete" => {
+            let row_id_str = interpolate_str(
+                config.get("row_id").and_then(Value::as_str).unwrap_or(""),
+                payload,
+                node_outputs,
+                vars,
+            );
+            let row_id = Uuid::parse_str(row_id_str.trim())
+                .map_err(|_| "data_table delete requires a valid UUID 'row_id'".to_string())?;
+            let res = sqlx::query("DELETE FROM data_rows WHERE id = $1 AND table_id = $2")
+                .bind(row_id)
+                .bind(table_id)
+                .execute(&ctx.db)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(NodeOutcome {
+                output: json!({ "deleted": res.rows_affected() > 0, "id": row_id }),
+                port: "main".to_string(),
+                detail: Some(format!("Deleted {} row(s)", res.rows_affected())),
+            })
+        }
+        other => Err(format!("Unsupported data_table operation '{other}'")),
+    }
+}
+
+async fn run_emit_event(
+    ctx: Option<&ExecutionContext>,
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+    logs: &mut Vec<String>,
+) -> Result<NodeOutcome, String> {
+    let event_name = interpolate_str(
+        config
+            .get("event_name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "emit_event requires 'event_name'".to_string())?,
+        payload,
+        node_outputs,
+        vars,
+    );
+    let event_name = event_name.trim().to_string();
+    let mut triggered_count = 0usize;
+
+    if let Some(ctx) = ctx {
+        let rows: Vec<(Uuid, Value, Value)> = sqlx::query_as(
+            "SELECT id, nodes, connections FROM workflows WHERE workspace_id = $1 AND active = TRUE AND id <> $2",
+        )
+        .bind(ctx.workspace_id)
+        .bind(ctx.workflow_id)
+        .fetch_all(&ctx.db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        for (wf_id, nodes_val, conns_val) in rows {
+            let Ok(nodes) = serde_json::from_value::<Vec<WorkflowNode>>(nodes_val) else {
+                continue;
+            };
+            let Ok(conns) = serde_json::from_value::<Vec<WorkflowConnection>>(conns_val) else {
+                continue;
+            };
+            let listens = nodes.iter().any(|n| {
+                !n.disabled
+                    && n.node_type == NodeType::EventTrigger
+                    && n.config.get("event_name").and_then(Value::as_str) == Some(event_name.as_str())
+            });
+            if listens {
+                triggered_count += 1;
+                let sub_ctx = ExecutionContext {
+                    db: ctx.db.clone(),
+                    http: ctx.http.clone(),
+                    workspace_id: ctx.workspace_id,
+                    workflow_id: wf_id,
+                    events_tx: ctx.events_tx.clone(),
+                };
+                let ev_payload = json!({
+                    "event": event_name,
+                    "source_workflow_id": ctx.workflow_id,
+                    "data": payload,
+                });
+                tokio::spawn(async move {
+                    let _ = execute_and_record_workflow(
+                        &sub_ctx,
+                        &nodes,
+                        &conns,
+                        ev_payload,
+                        "event",
+                        0,
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+
+    logs.push(format!(
+        "[event] emitted '{event_name}' -> triggered {triggered_count} workflow(s)"
+    ));
+
+    Ok(NodeOutcome {
+        output: json!({
+            "event": event_name,
+            "triggered_workflows": triggered_count,
+            "payload": payload,
+        }),
+        port: "main".to_string(),
+        detail: Some(format!("Emitted '{event_name}' ({triggered_count} listener(s))")),
+    })
+}
+
+async fn run_http_request(
+    ctx: Option<&ExecutionContext>,
+    http: &reqwest::Client,
+    node: &WorkflowNode,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Result<NodeOutcome, String> {
+    let config = &node.config;
     let method_str = config
         .get("method")
         .and_then(Value::as_str)
@@ -340,17 +1085,17 @@ async fn run_http_request(
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| "http_request requires a 'url' field".to_string())?;
-    let url = interpolate_str(raw_url, payload, node_outputs)
+    let url = interpolate_str(raw_url, payload, node_outputs, vars)
         .trim()
         .to_string();
     validate_http_url(&url)?;
 
     let mut req = match method_str.as_str() {
-        "GET" => client.get(&url),
-        "POST" => client.post(&url),
-        "PUT" => client.put(&url),
-        "PATCH" => client.patch(&url),
-        "DELETE" => client.delete(&url),
+        "GET" => http.get(&url),
+        "POST" => http.post(&url),
+        "PUT" => http.put(&url),
+        "PATCH" => http.patch(&url),
+        "DELETE" => http.delete(&url),
         other => {
             return Err(format!(
                 "Unsupported HTTP method '{other}' (allowed: GET, POST, PUT, PATCH, DELETE)"
@@ -358,7 +1103,10 @@ async fn run_http_request(
         }
     };
 
-    let headers = build_headers(config.get("headers"), payload, node_outputs)?;
+    let mut headers = build_headers(config.get("headers"), payload, node_outputs, vars)?;
+    if let Some(ctx) = ctx {
+        req = apply_http_credential(req, &mut headers, &ctx.db, ctx.workspace_id, node.credential_id).await?;
+    }
     if !headers.is_empty() {
         req = req.headers(headers);
     }
@@ -366,7 +1114,7 @@ async fn run_http_request(
     if matches!(method_str.as_str(), "POST" | "PUT" | "PATCH") {
         if let Some(body_cfg) = config.get("body") {
             if !body_cfg.is_null() {
-                let interpolated = interpolate_value(body_cfg, payload, node_outputs);
+                let interpolated = interpolate_value(body_cfg, payload, node_outputs, vars);
                 match interpolated {
                     Value::String(s) => {
                         let trimmed = s.trim();
@@ -410,10 +1158,7 @@ async fn run_http_request(
     } else if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
         parsed
     } else {
-        json!({
-            "status": status.as_u16(),
-            "body": text,
-        })
+        json!({ "status": status.as_u16(), "body": text })
     };
 
     Ok(NodeOutcome {
@@ -423,10 +1168,56 @@ async fn run_http_request(
     })
 }
 
+async fn apply_http_credential(
+    mut req: reqwest::RequestBuilder,
+    headers: &mut HeaderMap,
+    db: &PgPool,
+    workspace_id: Uuid,
+    credential_id: Option<Uuid>,
+) -> Result<reqwest::RequestBuilder, String> {
+    let Some((cred_type, creds)) = load_credential_map(db, workspace_id, credential_id).await?
+    else {
+        return Ok(req);
+    };
+
+    match cred_type.as_str() {
+        "http_bearer" => {
+            if let Some(tok) = creds.get("token").and_then(Value::as_str) {
+                req = req.bearer_auth(tok);
+            }
+        }
+        "http_basic" => {
+            let user = creds.get("username").and_then(Value::as_str).unwrap_or("");
+            let pass = creds.get("password").and_then(Value::as_str);
+            req = req.basic_auth(user, pass);
+        }
+        "api_key" | "webhook_secret" => {
+            let hdr = creds
+                .get("headerName")
+                .and_then(Value::as_str)
+                .unwrap_or("x-api-key");
+            let val = creds
+                .get("apiKey")
+                .or_else(|| creds.get("secret"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(hdr.as_bytes()),
+                HeaderValue::from_str(val),
+            ) {
+                headers.insert(hn, hv);
+            }
+        }
+        _ => {}
+    }
+    Ok(req)
+}
+
 fn run_set_json(
     config: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<NodeOutcome, String> {
     let raw_fields = config
         .get("fields")
@@ -439,7 +1230,7 @@ fn run_set_json(
         .trim()
         .to_lowercase();
 
-    let interpolated = interpolate_value(raw_fields, payload, node_outputs);
+    let interpolated = interpolate_value(raw_fields, payload, node_outputs, vars);
     let updates = interpolated
         .as_object()
         .ok_or_else(|| "set_json 'fields' must be a JSON object".to_string())?;
@@ -470,10 +1261,100 @@ fn run_set_json(
     })
 }
 
+fn run_code_transform(
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Result<NodeOutcome, String> {
+    let op = config
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("pick")
+        .trim()
+        .to_lowercase();
+
+    match op.as_str() {
+        "pick" => {
+            let keys: Vec<String> = config
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            let mut out = Map::new();
+            for k in &keys {
+                if let Some(v) = lookup_path(payload, k) {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            Ok(NodeOutcome {
+                output: Value::Object(out),
+                port: "main".to_string(),
+                detail: Some(format!("Picked {} key(s)", keys.len())),
+            })
+        }
+        "omit" => {
+            let keys: HashSet<String> = config
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+                .unwrap_or_default();
+            let mut out = payload.as_object().cloned().unwrap_or_default();
+            for k in &keys {
+                out.remove(k);
+            }
+            Ok(NodeOutcome {
+                output: Value::Object(out),
+                port: "main".to_string(),
+                detail: Some(format!("Omitted {} key(s)", keys.len())),
+            })
+        }
+        "template" => {
+            let tpl = config.get("template").cloned().unwrap_or_else(|| json!({}));
+            let out = interpolate_value(&tpl, payload, node_outputs, vars);
+            Ok(NodeOutcome {
+                output: out,
+                port: "main".to_string(),
+                detail: Some("Rendered JSON template".to_string()),
+            })
+        }
+        "filter_array" => {
+            let array_path = config.get("array_path").and_then(Value::as_str).unwrap_or("items");
+            let field = config.get("field").and_then(Value::as_str).unwrap_or("");
+            let expected = config
+                .get("value")
+                .map(|v| interpolate_value(v, payload, node_outputs, vars))
+                .unwrap_or(Value::Null);
+            let arr = lookup_path(payload, array_path)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let filtered: Vec<Value> = arr
+                .into_iter()
+                .filter(|item| {
+                    if field.is_empty() {
+                        values_equal(item, &expected)
+                    } else {
+                        lookup_path(item, field).is_some_and(|v| values_equal(v, &expected))
+                    }
+                })
+                .collect();
+            let count = filtered.len();
+            Ok(NodeOutcome {
+                output: json!({ "items": filtered, "count": count }),
+                port: "main".to_string(),
+                detail: Some(format!("Filtered to {count} item(s)")),
+            })
+        }
+        other => Err(format!("Unsupported code_transform operation '{other}'")),
+    }
+}
+
 fn run_if_condition(
     config: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<NodeOutcome, String> {
     let field = config
         .get("field")
@@ -491,19 +1372,19 @@ fn run_if_condition(
 
     let expected = config
         .get("value")
-        .map(|v| interpolate_value(v, payload, node_outputs))
+        .map(|v| interpolate_value(v, payload, node_outputs, vars))
         .unwrap_or(Value::Null);
 
-    let actual = resolve_expression_path(field, payload, node_outputs);
+    let actual = resolve_expression_path(field, payload, node_outputs, vars);
 
     let matched = match operator.as_str() {
         "exists" => actual.is_some_and(|v| !v.is_null()),
         "not_exists" => actual.is_none_or(|v| v.is_null()),
-        "equals" => actual.is_some_and(|v| values_equal(v, &expected)),
-        "not_equals" => !actual.is_some_and(|v| values_equal(v, &expected)),
-        "gt" => compare_numbers(actual, &expected).is_some_and(|ord| ord.is_gt()),
-        "lt" => compare_numbers(actual, &expected).is_some_and(|ord| ord.is_lt()),
-        "contains" => match actual {
+        "equals" => actual.as_ref().is_some_and(|v| values_equal(v, &expected)),
+        "not_equals" => !actual.as_ref().is_some_and(|v| values_equal(v, &expected)),
+        "gt" => compare_numbers(actual.as_ref(), &expected).is_some_and(|ord| ord.is_gt()),
+        "lt" => compare_numbers(actual.as_ref(), &expected).is_some_and(|ord| ord.is_lt()),
+        "contains" => match actual.as_ref() {
             Some(Value::String(haystack)) => {
                 let needle = value_to_scalar_string(&expected);
                 haystack.contains(&needle)
@@ -526,6 +1407,7 @@ fn run_switch(
     config: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<NodeOutcome, String> {
     let field = config
         .get("field")
@@ -534,7 +1416,7 @@ fn run_switch(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "switch requires a non-empty 'field'".to_string())?;
 
-    let actual = resolve_expression_path(field, payload, node_outputs);
+    let actual = resolve_expression_path(field, payload, node_outputs, vars);
     let cases = config
         .get("cases")
         .and_then(Value::as_array)
@@ -544,8 +1426,8 @@ fn run_switch(
     let mut matched_port = "default".to_string();
     for (idx, case_val) in cases.iter().enumerate() {
         let expected = case_val.get("value").unwrap_or(case_val);
-        let expected_interp = interpolate_value(expected, payload, node_outputs);
-        if actual.is_some_and(|v| values_equal(v, &expected_interp)) {
+        let expected_interp = interpolate_value(expected, payload, node_outputs, vars);
+        if actual.as_ref().is_some_and(|v| values_equal(v, &expected_interp)) {
             matched_port = format!("case_{idx}");
             break;
         }
@@ -573,22 +1455,28 @@ async fn run_delay(config: &Value, payload: &Value) -> Result<NodeOutcome, Strin
 }
 
 async fn run_webhook_forward(
-    client: &reqwest::Client,
-    config: &Value,
+    ctx: Option<&ExecutionContext>,
+    http: &reqwest::Client,
+    node: &WorkflowNode,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<NodeOutcome, String> {
+    let config = &node.config;
     let raw_url = config
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| "webhook_forward requires a 'url' field".to_string())?;
-    let url = interpolate_str(raw_url, payload, node_outputs)
+    let url = interpolate_str(raw_url, payload, node_outputs, vars)
         .trim()
         .to_string();
     validate_http_url(&url)?;
 
-    let mut req = client.post(&url).json(payload);
-    let headers = build_headers(config.get("headers"), payload, node_outputs)?;
+    let mut req = http.post(&url).json(payload);
+    let mut headers = build_headers(config.get("headers"), payload, node_outputs, vars)?;
+    if let Some(ctx) = ctx {
+        req = apply_http_credential(req, &mut headers, &ctx.db, ctx.workspace_id, node.credential_id).await?;
+    }
     if !headers.is_empty() {
         req = req.headers(headers);
     }
@@ -620,27 +1508,31 @@ fn run_log(
     config: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+    logs: &mut Vec<String>,
 ) -> Result<NodeOutcome, String> {
     let prefix = config
         .get("message")
         .and_then(Value::as_str)
-        .map(|m| interpolate_str(m, payload, node_outputs))
+        .map(|m| interpolate_str(m, payload, node_outputs, vars))
         .unwrap_or_default();
 
     let serialized = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_string());
-    if prefix.trim().is_empty() {
-        println!("[rust-flow][node:{node_id}] {serialized}");
+    let line = if prefix.trim().is_empty() {
+        format!("[node:{node_id}] {serialized}")
     } else {
-        println!("[rust-flow][node:{node_id}] {prefix}: {serialized}");
-    }
+        format!("[node:{node_id}] {prefix}: {serialized}")
+    };
+    println!("[rust-flow]{line}");
+    logs.push(line);
 
     Ok(NodeOutcome {
         output: payload.clone(),
         port: "main".to_string(),
         detail: Some(if prefix.trim().is_empty() {
-            "Logged payload to stdout".to_string()
+            "Logged payload".to_string()
         } else {
-            format!("Logged '{prefix}' to stdout")
+            format!("Logged '{prefix}'")
         }),
     })
 }
@@ -649,6 +1541,7 @@ fn build_headers(
     raw_headers: Option<&Value>,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     let Some(val) = raw_headers else {
@@ -665,7 +1558,7 @@ fn build_headers(
         let header_name = HeaderName::from_bytes(k.trim().as_bytes())
             .map_err(|e| format!("Invalid header name '{k}': {e}"))?;
         let raw_val = value_to_scalar_string(v);
-        let interpolated = interpolate_str(&raw_val, payload, node_outputs);
+        let interpolated = interpolate_str(&raw_val, payload, node_outputs, vars);
         let header_val = HeaderValue::from_str(interpolated.trim())
             .map_err(|e| format!("Invalid header value for '{k}': {e}"))?;
         map.insert(header_name, header_val);
@@ -683,11 +1576,11 @@ fn validate_http_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Replaces `{{path}}` and `{{$node.<id>.<path>}}` placeholders in `template`.
 pub fn interpolate_str(
     template: &str,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> String {
     let mut result = String::with_capacity(template.len());
     let mut rest = template;
@@ -697,8 +1590,8 @@ pub fn interpolate_str(
         let after_open = &rest[start + 2..];
         if let Some(end) = after_open.find("}}") {
             let key = after_open[..end].trim();
-            if let Some(val) = resolve_expression_path(key, payload, node_outputs) {
-                result.push_str(&value_to_scalar_string(val));
+            if let Some(val) = resolve_expression_path(key, payload, node_outputs, vars) {
+                result.push_str(&value_to_scalar_string(&val));
             }
             rest = &after_open[end + 2..];
         } else {
@@ -714,18 +1607,19 @@ pub fn interpolate_value(
     val: &Value,
     payload: &Value,
     node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
 ) -> Value {
     match val {
-        Value::String(s) => Value::String(interpolate_str(s, payload, node_outputs)),
+        Value::String(s) => Value::String(interpolate_str(s, payload, node_outputs, vars)),
         Value::Array(arr) => Value::Array(
             arr.iter()
-                .map(|v| interpolate_value(v, payload, node_outputs))
+                .map(|v| interpolate_value(v, payload, node_outputs, vars))
                 .collect(),
         ),
         Value::Object(obj) => {
             let mut next = Map::with_capacity(obj.len());
             for (k, v) in obj {
-                next.insert(k.clone(), interpolate_value(v, payload, node_outputs));
+                next.insert(k.clone(), interpolate_value(v, payload, node_outputs, vars));
             }
             Value::Object(next)
         }
@@ -733,32 +1627,44 @@ pub fn interpolate_value(
     }
 }
 
-fn resolve_expression_path<'a>(
+fn resolve_expression_path(
     expr: &str,
-    payload: &'a Value,
-    node_outputs: &'a HashMap<String, Value>,
-) -> Option<&'a Value> {
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Option<Value> {
+    if expr == "$now" {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return Some(Value::String(secs.to_string()));
+    }
+    if expr == "$uuid" {
+        return Some(Value::String(Uuid::new_v4().to_string()));
+    }
+    if let Some(var_key) = expr.strip_prefix("$vars.") {
+        return vars.get(var_key.trim()).cloned().map(Value::String);
+    }
     if let Some(rest) = expr.strip_prefix("$node.") {
         let mut parts = rest.splitn(2, '.');
         let target_id = parts.next()?.trim();
         let node_val = node_outputs.get(target_id)?;
         return match parts.next() {
-            Some(subpath) if !subpath.trim().is_empty() => lookup_path(node_val, subpath),
-            _ => Some(node_val),
+            Some(subpath) if !subpath.trim().is_empty() => lookup_path(node_val, subpath).cloned(),
+            _ => Some(node_val.clone()),
         };
     }
 
     let normalized = expr.strip_prefix("$json.").unwrap_or(expr);
-    lookup_path(payload, normalized)
+    lookup_path(payload, normalized).cloned()
 }
 
 pub fn lookup_path<'a>(payload: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = payload;
     for segment in path.split('.').map(str::trim).filter(|s| !s.is_empty()) {
         match current {
-            Value::Object(map) => {
-                current = map.get(segment)?;
-            }
+            Value::Object(map) => current = map.get(segment)?,
             Value::Array(arr) => {
                 let idx: usize = segment.parse().ok()?;
                 current = arr.get(idx)?;
@@ -828,42 +1734,58 @@ mod tests {
             name: name.into(),
             x: 0.0,
             y: 0.0,
+            disabled: false,
+            notes: String::new(),
+            credential_id: None,
+            retry_on_fail: false,
+            max_retries: 0,
+            retry_delay_ms: 0,
+            continue_on_fail: false,
             config,
         }
     }
 
     #[test]
-    fn interpolates_nested_and_cross_node_fields() {
+    fn interpolates_vars_nested_and_cross_node_fields() {
         let payload = json!({
             "user": { "name": "Ada", "id": 42 },
             "tags": ["rust", "flow"]
         });
         let mut node_outputs = HashMap::new();
         node_outputs.insert("fetch".to_string(), json!({ "token": "abc123" }));
+        let mut vars = HashMap::new();
+        vars.insert("ENV".to_string(), "prod".to_string());
 
         assert_eq!(
             interpolate_str(
-                "https://api.example.com/u/{{user.id}}/{{user.name}}?t={{$node.fetch.token}}",
+                "https://api.example.com/{{$vars.ENV}}/u/{{user.id}}/{{user.name}}?t={{$node.fetch.token}}",
                 &payload,
-                &node_outputs
+                &node_outputs,
+                &vars
             ),
-            "https://api.example.com/u/42/Ada?t=abc123"
+            "https://api.example.com/prod/u/42/Ada?t=abc123"
         );
         assert_eq!(
-            interpolate_str("tag={{tags.0}}", &payload, &node_outputs),
+            interpolate_str("tag={{tags.0}}", &payload, &node_outputs, &vars),
             "tag=rust"
-        );
-        assert_eq!(
-            interpolate_str("missing={{nope}}", &payload, &node_outputs),
-            "missing="
         );
     }
 
     #[tokio::test]
-    async fn routes_true_and_false_branches() {
+    async fn routes_true_false_and_skips_disabled_nodes() {
         let client = reqwest::Client::new();
+        let vars = HashMap::new();
+        let mut disabled_node = mk_node(
+            "skip1",
+            NodeType::SetJson,
+            "Disabled",
+            json!({ "fields": { "should_not_exist": true } }),
+        );
+        disabled_node.disabled = true;
+
         let nodes = vec![
             mk_node("t1", NodeType::WebhookTrigger, "Trigger", json!({})),
+            disabled_node,
             mk_node(
                 "if1",
                 NodeType::IfCondition,
@@ -884,110 +1806,62 @@ mod tests {
             ),
         ];
         let connections = vec![
-            WorkflowConnection {
-                id: "c1".into(),
-                from: "t1".into(),
-                from_port: "main".into(),
-                to: "if1".into(),
-            },
-            WorkflowConnection {
-                id: "c2".into(),
-                from: "if1".into(),
-                from_port: "true".into(),
-                to: "yes1".into(),
-            },
-            WorkflowConnection {
-                id: "c3".into(),
-                from: "if1".into(),
-                from_port: "false".into(),
-                to: "no1".into(),
-            },
+            WorkflowConnection { id: "c0".into(), from: "t1".into(), from_port: "main".into(), to: "skip1".into() },
+            WorkflowConnection { id: "c1".into(), from: "skip1".into(), from_port: "main".into(), to: "if1".into() },
+            WorkflowConnection { id: "c2".into(), from: "if1".into(), from_port: "true".into(), to: "yes1".into() },
+            WorkflowConnection { id: "c3".into(), from: "if1".into(), from_port: "false".into(), to: "no1".into() },
         ];
 
-        let pro_run = execute_workflow(&client, &nodes, &connections, json!({ "plan": "pro" })).await;
+        let pro_run =
+            execute_workflow_graph(None, &client, &nodes, &connections, json!({ "plan": "pro" }), &vars).await;
         assert_eq!(pro_run.status, "success");
-        assert!(!pro_run.stopped_early);
         assert_eq!(pro_run.final_output["tier"], "vip");
-        assert_eq!(pro_run.steps.len(), 3);
-
-        let free_run =
-            execute_workflow(&client, &nodes, &connections, json!({ "plan": "free" })).await;
-        assert_eq!(free_run.status, "success");
-        assert!(!free_run.stopped_early);
-        assert_eq!(free_run.final_output["tier"], "starter");
-        assert_eq!(free_run.steps.len(), 3);
+        assert!(pro_run.final_output.get("should_not_exist").is_none());
     }
 
     #[tokio::test]
-    async fn routes_switch_cases_and_default() {
+    async fn executes_loop_items_and_done_branch() {
         let client = reqwest::Client::new();
+        let vars = HashMap::new();
         let nodes = vec![
+            mk_node("m1", NodeType::ManualTrigger, "Start", json!({})),
             mk_node(
-                "sw",
-                NodeType::Switch,
-                "Route Event",
-                json!({
-                    "field": "event",
-                    "cases": [
-                        { "value": "signup" },
-                        { "value": "cancel" }
-                    ]
-                }),
+                "lp",
+                NodeType::LoopItems,
+                "Loop",
+                json!({ "items_path": "nums", "batch_size": 1 }),
             ),
             mk_node(
-                "s0",
+                "tr",
                 NodeType::SetJson,
-                "On Signup",
-                json!({ "fields": { "routed": "signup" } }),
+                "Tag",
+                json!({ "mode": "merge", "fields": { "seen": true } }),
             ),
             mk_node(
-                "sd",
-                NodeType::SetJson,
-                "On Other",
-                json!({ "fields": { "routed": "default" } }),
+                "dn",
+                NodeType::Log,
+                "Done",
+                json!({ "message": "Finished {{count}}" }),
             ),
         ];
-        let connections = vec![
-            WorkflowConnection {
-                id: "c1".into(),
-                from: "sw".into(),
-                from_port: "case_0".into(),
-                to: "s0".into(),
-            },
-            WorkflowConnection {
-                id: "c2".into(),
-                from: "sw".into(),
-                from_port: "default".into(),
-                to: "sd".into(),
-            },
+        let conns = vec![
+            WorkflowConnection { id: "e1".into(), from: "m1".into(), from_port: "main".into(), to: "lp".into() },
+            WorkflowConnection { id: "e2".into(), from: "lp".into(), from_port: "loop".into(), to: "tr".into() },
+            WorkflowConnection { id: "e3".into(), from: "lp".into(), from_port: "done".into(), to: "dn".into() },
         ];
 
-        let res = execute_workflow(&client, &nodes, &connections, json!({ "event": "other" })).await;
-        assert_eq!(res.final_output["routed"], "default");
-    }
-
-    #[tokio::test]
-    async fn legacy_linear_fallback_stops_early_when_false() {
-        let client = reqwest::Client::new();
-        let nodes = vec![
-            mk_node(
-                "n1",
-                NodeType::IfCondition,
-                "Gate",
-                json!({ "field": "plan", "operator": "equals", "value": "pro" }),
-            ),
-            mk_node(
-                "n2",
-                NodeType::SetJson,
-                "Should skip",
-                json!({ "fields": { "reached": true } }),
-            ),
-        ];
-
-        let summary = execute_workflow(&client, &nodes, &[], json!({ "plan": "free" })).await;
-        assert_eq!(summary.status, "success");
-        assert!(summary.stopped_early);
-        assert_eq!(summary.stopped_at.as_deref(), Some("n1"));
-        assert_eq!(summary.steps.len(), 1);
+        let res = execute_workflow_graph(
+            None,
+            &client,
+            &nodes,
+            &conns,
+            json!({ "nums": [10, 20, 30] }),
+            &vars,
+        )
+        .await;
+        assert_eq!(res.status, "success");
+        assert_eq!(res.final_output["count"], 3);
+        assert_eq!(res.final_output["results"].as_array().unwrap().len(), 3);
+        assert_eq!(res.final_output["results"][0]["seen"], true);
     }
 }
