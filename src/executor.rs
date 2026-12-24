@@ -71,7 +71,7 @@ pub async fn execute_and_record_workflow(
     });
 
     let vars = load_workspace_variables(&ctx.db, ctx.workspace_id).await;
-    let summary = execute_workflow_graph(
+    let mut summary = execute_workflow_graph(
         Some((ctx, execution_id)),
         &ctx.http,
         nodes,
@@ -80,6 +80,25 @@ pub async fn execute_and_record_workflow(
         &vars,
     )
     .await;
+
+    // Redact secret workspace variables & sensitive credential keys from persisted execution logs/outputs
+    let secret_vals = load_workspace_secret_values(&ctx.db, ctx.workspace_id).await;
+    summary.final_output = crate::security::redact_json(&summary.final_output, &secret_vals);
+    if let Some(err) = summary.error.take() {
+        summary.error = Some(crate::security::redact_string(&err, &secret_vals));
+    }
+    summary.logs = summary
+        .logs
+        .into_iter()
+        .map(|l| crate::security::redact_string(&l, &secret_vals))
+        .collect();
+    for s in &mut summary.steps {
+        s.input = crate::security::redact_json(&s.input, &secret_vals);
+        s.output = crate::security::redact_json(&s.output, &secret_vals);
+        if let Some(d) = s.detail.take() {
+            s.detail = Some(crate::security::redact_string(&d, &secret_vals));
+        }
+    }
 
     let duration_ms = started.elapsed().as_millis() as i64;
     let mut stored_output = serde_json::to_value(&summary).map_err(|e| e.to_string())?;
@@ -122,6 +141,17 @@ async fn load_workspace_variables(db: &PgPool, workspace_id: Uuid) -> HashMap<St
             .await;
 
     rows.unwrap_or_default().into_iter().collect()
+}
+
+async fn load_workspace_secret_values(db: &PgPool, workspace_id: Uuid) -> Vec<String> {
+    let rows: Result<Vec<(String,)>, _> = sqlx::query_as(
+        "SELECT value FROM variables WHERE workspace_id = $1 AND is_secret = TRUE",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await;
+
+    rows.unwrap_or_default().into_iter().map(|r| r.0).collect()
 }
 
 pub fn execute_workflow_graph<'a>(

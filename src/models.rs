@@ -92,7 +92,6 @@ impl NodeType {
         }
     }
 
-    /// Feature gate required to run this node on a subscription plan.
     pub fn required_feature(&self) -> Option<&'static str> {
         match self {
             NodeType::AiAgent | NodeType::LlmChat => Some("ai_nodes"),
@@ -147,6 +146,9 @@ pub struct UserRow {
     pub role: String,
     pub is_platform_admin: bool,
     pub suspended: bool,
+    pub public_key: Option<String>,
+    pub key_fingerprint: Option<String>,
+    pub key_version: i32,
     pub created_at: String,
 }
 
@@ -157,6 +159,7 @@ pub struct WorkspaceRow {
     pub slug: String,
     pub settings: Value,
     pub suspended: bool,
+    pub zk_key_version: i32,
     pub created_at: String,
 }
 
@@ -239,6 +242,7 @@ pub struct CredentialSummary {
     pub workspace_id: Uuid,
     pub name: String,
     pub cred_type: String,
+    pub is_zk: bool,
     pub fields_masked: Value,
     pub updated_at: String,
 }
@@ -269,6 +273,50 @@ pub struct DataRecordRow {
     pub data: Value,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SessionInfoRow {
+    pub id: Uuid,
+    pub user_agent: String,
+    pub ip_hint: String,
+    pub is_current: bool,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SecurityEventRow {
+    pub id: Uuid,
+    pub event_type: String,
+    pub severity: String,
+    pub summary: String,
+    pub actor_email: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ZkVaultItemRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub label: String,
+    pub item_type: String,
+    pub key_version: i32,
+    pub ciphertext: String,
+    pub iv: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct WorkspaceKeyEnvelopeRow {
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub user_email: String,
+    pub user_name: String,
+    pub public_key: Option<String>,
+    pub key_fingerprint: Option<String>,
+    pub key_version: i32,
+    pub wrapped_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

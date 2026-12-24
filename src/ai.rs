@@ -26,8 +26,8 @@ pub async fn load_credential_map(
         return Ok(None);
     };
 
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT cred_type, encrypted_data FROM credentials WHERE id = $1 AND workspace_id = $2",
+    let row: Option<(String, bool, String)> = sqlx::query_as(
+        "SELECT cred_type, is_zk, encrypted_data FROM credentials WHERE id = $1 AND workspace_id = $2",
     )
     .bind(cred_id)
     .bind(workspace_id)
@@ -35,9 +35,12 @@ pub async fn load_credential_map(
     .await
     .map_err(|e| format!("Failed loading credential: {e}"))?;
 
-    let Some((cred_type, enc)) = row else {
+    let Some((cred_type, is_zk, enc)) = row else {
         return Err(format!("Credential {cred_id} not found in workspace"));
     };
+    if is_zk {
+        return Err("This credential is Zero-Knowledge E2E encrypted and cannot be decrypted by the server without client unlock".to_string());
+    }
     let decrypted = decrypt_secret_json(&enc)?;
     Ok(Some((cred_type, decrypted)))
 }

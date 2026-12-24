@@ -1,61 +1,68 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RustFlow — Visual Workflow Automation SaaS</title>
+  <title>RustFlow — Zero-Knowledge Workflow Automation</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- PUBLIC SAAS LANDING & PRICING PAGE (Shown when signed out) -->
+  <div class="ambient-glow" aria-hidden="true"></div>
+  <div id="confettiLayer" class="confetti-layer" aria-hidden="true"></div>
+
+  <!-- PUBLIC SAAS LANDING & PRICING PAGE -->
   <div id="publicLanding" class="landing-shell hidden">
-    <header class="landing-nav">
+    <header class="landing-nav glass">
       <div class="brand-row">
         <div class="brand-logo">RF</div>
         <span class="brand-name">RustFlow</span>
-        <span class="brand-badge">SaaS</span>
+        <span class="brand-badge">Zero-Knowledge SaaS</span>
       </div>
       <div class="landing-nav-links">
-        <a href="#features-sec" class="nav-link">Features</a>
+        <a href="#features-sec" class="nav-link">Platform</a>
+        <a href="#security-sec" class="nav-link">Zero-Knowledge</a>
         <a href="#pricing-sec" class="nav-link">Pricing</a>
         <button id="landingThemeBtn" class="btn btn-sm" type="button">Theme</button>
         <button id="landingLoginBtn" class="btn btn-sm" type="button">Sign In</button>
-        <button id="landingSignupBtn" class="btn btn-sm btn-coral" type="button">Start Free</button>
+        <button id="landingSignupBtn" class="btn btn-sm btn-primary" type="button">Start Free</button>
       </div>
     </header>
 
     <section class="hero-sec">
-      <div class="hero-pill">Built in Rust &middot; Sub-millisecond Execution &middot; Multi-Tenant Workspaces</div>
-      <h1>Automate APIs, Data &amp; AI Agents visually at Rust speed.</h1>
+      <div class="hero-pill">Rust Execution Engine &middot; WebCrypto Zero-Knowledge Vault &middot; AI Copilot</div>
+      <h1>Automate workflows at <span class="grad-text">Rust speed</span> with zero-knowledge privacy.</h1>
       <p class="hero-sub">
-        Design branching workflows on an interactive node canvas, connect webhooks, schedules, Data Tables,
-        and tool-calling AI agents—starting free with isolated workspaces and enterprise-ready controls.
+        Build branching APIs, scheduled jobs, Data Tables, and tool-calling AI agents on an interactive node canvas.
+        Your private keys stay on your device—even administrators cannot decrypt your vault.
       </p>
       <div class="hero-ctas">
-        <button id="heroStartFreeBtn" class="btn btn-coral" type="button">Start Free Forever</button>
+        <button id="heroStartFreeBtn" class="btn btn-primary" type="button">Create Free Workspace</button>
         <a href="#pricing-sec" class="btn">Compare Plans</a>
       </div>
     </section>
 
     <section id="features-sec" class="landing-features">
-      <div class="feat-card">
-        <h3>Visual Graph Canvas</h3>
-        <p>Drag-and-drop nodes, pan/zoom, bezier branching (IF, Switch, Loops), inline wire editing, and live SSE execution badges.</p>
+      <div class="feat-card glass">
+        <div class="feat-tag">CANVAS</div>
+        <h3>Interactive Visual Graph</h3>
+        <p>Smooth pan/zoom canvas, animated data-flow wires, live minimap, Ctrl+K command palette, and real-time SSE execution status.</p>
       </div>
-      <div class="feat-card">
-        <h3>Triggers, Retries &amp; Tables</h3>
-        <p>Webhooks, background interval schedules, event bus triggers, encrypted credentials, workspace variables, and built-in Postgres Data Tables.</p>
+      <div class="feat-card glass">
+        <div class="feat-tag">AI COPILOT</div>
+        <h3>Natural-Language Workflows</h3>
+        <p>Describe automations in plain English, get next-node recommendations, AI error diagnostics, and auto-generated documentation.</p>
       </div>
-      <div class="feat-card">
-        <h3>AI Agents &amp; Memory</h3>
-        <p>Connect OpenAI, Anthropic, Gemini, or Ollama with persistent conversation memory and Data Table / HTTP tools.</p>
+      <div id="security-sec" class="feat-card glass">
+        <div class="feat-tag">ZERO-KNOWLEDGE</div>
+        <h3>Client-Controlled Keys</h3>
+        <p>Device-generated RSA-OAEP + AES-256-GCM encryption via Web Crypto API, non-extractable IndexedDB keystore, and Argon2id auth.</p>
       </div>
     </section>
 
     <section id="pricing-sec" class="landing-pricing">
       <div class="pricing-head">
         <h2>Simple, Transparent Pricing</h2>
-        <p class="subtitle">Start free in your personal workspace. Upgrade anytime as your automations grow.</p>
+        <p class="subtitle">Start free in an isolated personal workspace. Upgrade anytime for AI agents, schedules &amp; team RBAC.</p>
         <div class="billing-toggle">
           <button class="btoggle active" data-pub-cycle="monthly" type="button">Monthly</button>
           <button class="btoggle" data-pub-cycle="annual" type="button">Annual (Save ~17%)</button>
@@ -67,7 +74,7 @@
 
   <!-- AUTHENTICATED SAAS WORKSPACE SHELL -->
   <div id="appRoot" class="app-shell hidden">
-    <aside id="mainSidebar" class="sidebar">
+    <aside id="mainSidebar" class="sidebar glass">
       <div class="sidebar-top">
         <div class="brand-row">
           <div class="brand-logo">RF</div>
@@ -80,8 +87,13 @@
           <button id="newWorkspaceBtn" class="icon-btn" type="button" title="Create workspace">+</button>
         </div>
 
-        <button id="sidebarCreateWorkflowBtn" class="btn btn-coral btn-block" type="button">
+        <button id="sidebarCreateWorkflowBtn" class="btn btn-primary btn-block" type="button">
           + Create Workflow
+        </button>
+
+        <button id="cmdPaletteTriggerBtn" class="cmd-trigger" type="button">
+          <span>Quick Search...</span>
+          <kbd>Ctrl+K</kbd>
         </button>
       </div>
 
@@ -93,6 +105,7 @@
         <button class="nav-item" data-view="variables" type="button"><span class="nav-ico">&#123;&#125;</span><span>Variables</span></button>
         <button class="nav-item" data-view="tables" type="button"><span class="nav-ico">&#9638;</span><span>Data Tables</span></button>
         <button class="nav-item" data-view="templates" type="button"><span class="nav-ico">&#9733;</span><span>Templates</span></button>
+        <button class="nav-item" data-view="security" type="button"><span class="nav-ico">&#128737;</span><span>Security &amp; ZK Vault</span></button>
         <button class="nav-item" data-view="billing" type="button"><span class="nav-ico">&#9830;</span><span>Plan &amp; Billing</span></button>
         <button class="nav-item" data-view="settings" type="button"><span class="nav-ico">&#9881;</span><span>Team &amp; Settings</span></button>
         <button id="navAdminBtn" class="nav-item hidden" data-view="admin" type="button"><span class="nav-ico">&#9737;</span><span>Admin Console</span></button>
@@ -128,23 +141,37 @@
       <section id="view-dashboard" class="page-view active">
         <header class="page-header">
           <div>
-            <h1>Overview</h1>
+            <h1 id="dashGreeting" class="dash-greeting">Welcome back</h1>
             <p class="subtitle" id="dashboardWsSubtitle">Workspace health and subscription usage</p>
           </div>
           <div class="header-actions">
+            <button id="dashAiBuildBtn" class="btn" type="button">&#10024; AI Build</button>
             <button id="dashUpgradeBtn" class="btn" type="button">Plan &amp; Usage</button>
-            <button id="dashBrowseTemplatesBtn" class="btn" type="button">Templates</button>
-            <button id="dashNewWorkflowBtn" class="btn btn-coral" type="button">+ New Workflow</button>
+            <button id="dashNewWorkflowBtn" class="btn btn-primary" type="button">+ New Workflow</button>
           </div>
         </header>
+
+        <div id="onboardingBanner" class="onboarding-card glass hidden"></div>
         <div class="kpi-grid" id="dashboardKpis"></div>
-        <div class="split-cards">
-          <div class="panel-card">
-            <div class="panel-card-head"><h3>Recent Workflows</h3><button class="btn btn-sm" data-goto="workflows" type="button">View all</button></div>
-            <div id="dashWorkflowsList" class="table-wrap"></div>
+
+        <div class="dash-charts-grid">
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Execution Reliability</h3><span id="dashSuccessPct" class="badge badge-ok">100%</span></div>
+            <div id="dashReliabilityViz" class="card-pad"></div>
           </div>
-          <div class="panel-card">
-            <div class="panel-card-head"><h3>Recent Executions</h3><button class="btn btn-sm" data-goto="executions" type="button">View all</button></div>
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Automation Milestones</h3><span id="gamifyLevelBadge" class="badge badge-pro">LVL 1</span></div>
+            <div id="dashGamificationBox" class="card-pad"></div>
+          </div>
+        </div>
+
+        <div class="split-cards" style="margin-top:16px;">
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Recent Projects</h3><button class="btn btn-sm" data-goto="workflows" type="button">View all</button></div>
+            <div id="dashWorkflowsList" class="card-pad"></div>
+          </div>
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Live Activity Feed</h3><button class="btn btn-sm" data-goto="executions" type="button">View all</button></div>
             <div id="dashExecutionsList" class="table-wrap"></div>
           </div>
         </div>
@@ -162,15 +189,15 @@
               <option value="inactive">Inactive Only</option>
             </select>
             <button id="importWorkflowBtn" class="btn" type="button">Import JSON</button>
-            <button id="listNewWorkflowBtn" class="btn btn-coral" type="button">+ New Workflow</button>
+            <button id="listNewWorkflowBtn" class="btn btn-primary" type="button">+ New Workflow</button>
           </div>
         </header>
-        <div id="workflowsTableWrap" class="panel-card"></div>
+        <div id="workflowsTableWrap" class="panel-card glass"></div>
       </section>
 
       <!-- Visual Workflow Editor -->
       <section id="view-editor" class="editor-view">
-        <header class="editor-topbar">
+        <header class="editor-topbar glass">
           <div class="editor-topbar-left">
             <button id="editorBackBtn" class="btn btn-sm" type="button">&larr; Workflows</button>
             <input id="editorNameInput" class="input-ctrl editor-name-input" type="text" placeholder="Workflow Name" />
@@ -185,10 +212,11 @@
             </label>
             <button id="undoBtn" class="btn btn-sm" type="button" title="Undo">&#8630;</button>
             <button id="redoBtn" class="btn btn-sm" type="button" title="Redo">&#8631;</button>
-            <button id="copyWebhookBtn" class="btn btn-sm" type="button">Webhook URL</button>
+            <button id="openAiDrawerBtn" class="btn btn-sm" type="button" title="AI Workflow Assistant">&#10024; AI</button>
+            <button id="copyWebhookBtn" class="btn btn-sm" type="button">Webhook</button>
             <button id="exportWorkflowBtn" class="btn btn-sm" type="button">Export</button>
-            <button id="editorSaveBtn" class="btn btn-sm btn-dark" type="button">Save</button>
-            <button id="editorRunBtn" class="btn btn-sm btn-coral" type="button">&#9654; Execute</button>
+            <button id="editorSaveBtn" class="btn btn-sm" type="button">Save</button>
+            <button id="editorRunBtn" class="btn btn-sm btn-primary" type="button">&#9654; Execute</button>
             <button id="openNodeLibraryBtn" class="btn btn-sm" type="button">+ Node</button>
           </div>
         </header>
@@ -199,11 +227,16 @@
               <svg id="wiresSvg" class="wires-svg"></svg>
               <div id="nodesLayer"></div>
             </div>
+
             <div id="emptyCanvasHint" class="empty-canvas-hint hidden">
-              <p>Start by adding a trigger node</p>
-              <button id="emptyAddFirstNodeBtn" class="btn btn-coral" type="button">+ Add Trigger Node</button>
+              <p>Start by adding a trigger node or generating with AI</p>
+              <div style="display:flex;gap:8px;">
+                <button id="emptyAddFirstNodeBtn" class="btn btn-primary" type="button">+ Add Trigger</button>
+                <button id="emptyAiGenBtn" class="btn" type="button">&#10024; Generate with AI</button>
+              </div>
             </div>
-            <div class="canvas-hud">
+
+            <div class="canvas-hud glass">
               <button id="zoomOutBtn" class="btn btn-sm" type="button">-</button>
               <span id="zoomReadout" class="zoom-readout">100%</span>
               <button id="zoomInBtn" class="btn btn-sm" type="button">+</button>
@@ -212,18 +245,46 @@
               <button id="toggleBottomDrawerBtn" class="btn btn-sm" type="button">Logs &amp; Test</button>
             </div>
 
-            <aside id="nodeLibraryDrawer" class="node-library-drawer hidden">
+            <!-- Interactive Canvas Minimap -->
+            <div id="canvasMinimap" class="canvas-minimap glass" title="Click to pan canvas">
+              <svg id="minimapSvg" width="160" height="100"></svg>
+            </div>
+
+            <!-- Slide-over Node Library Drawer -->
+            <aside id="nodeLibraryDrawer" class="node-library-drawer glass hidden">
               <div class="drawer-top">
-                <strong>Add Node</strong>
+                <strong>Node Library</strong>
                 <button id="closeNodeLibraryBtn" class="icon-btn" type="button">&times;</button>
               </div>
-              <div class="drawer-search"><input id="nodeSearchInput" class="input-ctrl" type="search" placeholder="Search nodes..." /></div>
+              <div class="drawer-search"><input id="nodeSearchInput" class="input-ctrl" type="search" placeholder="Search nodes (HTTP, AI, Loop...)" /></div>
               <div class="drawer-cats" id="nodeLibraryCats"></div>
               <div class="drawer-list" id="nodeLibraryList"></div>
             </aside>
+
+            <!-- AI Copilot Slide-over Drawer -->
+            <aside id="aiAssistDrawer" class="node-library-drawer glass hidden">
+              <div class="drawer-top">
+                <strong>&#10024; AI Workflow Copilot</strong>
+                <button id="closeAiDrawerBtn" class="icon-btn" type="button">&times;</button>
+              </div>
+              <div style="padding:12px; display:flex; flex-direction:column; gap:10px; overflow-y:auto;">
+                <div class="form-group" style="margin:0;">
+                  <label class="form-label">Natural-Language Workflow Builder</label>
+                  <textarea id="aiNlPrompt" class="code-textarea" placeholder="e.g. When webhook receives an urgent order, analyze with AI and post to Slack"></textarea>
+                </div>
+                <button id="aiGenerateBtn" class="btn btn-primary btn-block" type="button">Generate Graph on Canvas</button>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                  <button id="aiRecommendBtn" class="btn btn-sm" type="button">Recommend Next</button>
+                  <button id="aiOptimizeBtn" class="btn btn-sm" type="button">Optimize Flow</button>
+                  <button id="aiExplainErrBtn" class="btn btn-sm" type="button">Explain Error</button>
+                  <button id="aiGenDocsBtn" class="btn btn-sm" type="button">Generate Docs</button>
+                </div>
+                <div id="aiAssistOutput" class="ai-output-box muted-sm">Select an action above to generate nodes, inspect optimizations, or document this workflow.</div>
+              </div>
+            </aside>
           </div>
 
-          <section id="bottomDrawer" class="bottom-drawer">
+          <section id="bottomDrawer" class="bottom-drawer glass">
             <div class="bottom-drawer-bar">
               <div class="bottom-tabs">
                 <button class="btab active" data-btab="test" type="button">Test Payload</button>
@@ -278,38 +339,38 @@
           </div>
         </header>
         <div class="exec-split">
-          <div id="globalExecTableWrap" class="panel-card"></div>
-          <div id="globalExecDetail" class="panel-card"><div class="empty-state">Select an execution to inspect details.</div></div>
+          <div id="globalExecTableWrap" class="panel-card glass"></div>
+          <div id="globalExecDetail" class="panel-card glass"><div class="empty-state">Select an execution to inspect details.</div></div>
         </div>
       </section>
 
       <!-- Credentials -->
       <section id="view-credentials" class="page-view">
         <header class="page-header">
-          <div><h1>Credentials</h1><p class="subtitle">Encrypted API keys, Bearer tokens, and AI provider secrets</p></div>
-          <div class="header-actions"><button id="newCredentialBtn" class="btn btn-coral" type="button">+ Add Credential</button></div>
+          <div><h1>Credentials</h1><p class="subtitle">AES-256-GCM server credentials &amp; Zero-Knowledge client-encrypted secrets</p></div>
+          <div class="header-actions"><button id="newCredentialBtn" class="btn btn-primary" type="button">+ Add Credential</button></div>
         </header>
-        <div id="credentialsTableWrap" class="panel-card"></div>
+        <div id="credentialsTableWrap" class="panel-card glass"></div>
       </section>
 
       <!-- Variables -->
       <section id="view-variables" class="page-view">
         <header class="page-header">
           <div><h1>Variables</h1><p class="subtitle">Workspace constants accessible via <code>{{$vars.KEY}}</code></p></div>
-          <div class="header-actions"><button id="newVariableBtn" class="btn btn-coral" type="button">+ Add Variable</button></div>
+          <div class="header-actions"><button id="newVariableBtn" class="btn btn-primary" type="button">+ Add Variable</button></div>
         </header>
-        <div id="variablesTableWrap" class="panel-card"></div>
+        <div id="variablesTableWrap" class="panel-card glass"></div>
       </section>
 
       <!-- Data Tables -->
       <section id="view-tables" class="page-view">
         <header class="page-header">
           <div><h1>Data Tables</h1><p class="subtitle">Structured workspace Postgres tables</p></div>
-          <div class="header-actions"><button id="newTableBtn" class="btn btn-coral" type="button">+ Create Table</button></div>
+          <div class="header-actions"><button id="newTableBtn" class="btn btn-primary" type="button">+ Create Table</button></div>
         </header>
         <div class="exec-split">
-          <div id="tablesListWrap" class="panel-card"></div>
-          <div id="tableRowsWrap" class="panel-card"><div class="empty-state">Select a Data Table.</div></div>
+          <div id="tablesListWrap" class="panel-card glass"></div>
+          <div id="tableRowsWrap" class="panel-card glass"><div class="empty-state">Select a Data Table.</div></div>
         </div>
       </section>
 
@@ -317,6 +378,53 @@
       <section id="view-templates" class="page-view">
         <header class="page-header"><div><h1>Templates</h1><p class="subtitle">Clone pre-built workflows into your workspace</p></div></header>
         <div id="templatesGrid" class="templates-grid"></div>
+      </section>
+
+      <!-- Security & Zero-Knowledge Dashboard -->
+      <section id="view-security" class="page-view">
+        <header class="page-header">
+          <div><h1>Security &amp; Zero-Knowledge Privacy</h1><p class="subtitle">Device-controlled encryption keys, zero-knowledge vault, sessions &amp; audit logs</p></div>
+          <div class="header-actions">
+            <button id="secRefreshBtn" class="btn" type="button">Refresh</button>
+            <button id="secRevokeOthersBtn" class="btn btn-danger" type="button">Revoke Other Sessions</button>
+          </div>
+        </header>
+
+        <div class="security-warning-banner">
+          <strong>Zero-Knowledge Key Warning:</strong> Your private key is generated and protected exclusively on your device (non-extractable IndexedDB CryptoKey) and is never sent to RustFlow servers. Always export an encrypted Recovery Kit—losing your private key without a backup permanently destroys access to zero-knowledge encrypted vault items.
+        </div>
+
+        <div id="secStatusKpis" class="kpi-grid"></div>
+
+        <div class="split-cards" style="margin-bottom:16px;">
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Identity &amp; Workspace Keys</h3></div>
+            <div id="secKeyMgmtBody" class="card-pad"></div>
+          </div>
+          <div class="panel-card glass">
+            <div class="panel-card-head">
+              <h3>Zero-Knowledge Vault (E2E Encrypted)</h3>
+              <button id="secAddVaultBtn" class="btn btn-sm btn-primary" type="button">+ Encrypt Secret</button>
+            </div>
+            <div id="secVaultWrap" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="split-cards" style="margin-bottom:16px;">
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Workspace Key Sharing &amp; Envelopes</h3><button id="secShareKeysBtn" class="btn btn-sm" type="button">Sync Member Keys</button></div>
+            <div id="secEnvelopesWrap" class="table-wrap"></div>
+          </div>
+          <div class="panel-card glass">
+            <div class="panel-card-head"><h3>Active Sessions &amp; Devices</h3></div>
+            <div id="secSessionsWrap" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="panel-card glass">
+          <div class="panel-card-head"><h3>Security Audit Log</h3></div>
+          <div id="secEventsWrap" class="table-wrap"></div>
+        </div>
       </section>
 
       <!-- Plan, Usage & Billing -->
@@ -330,12 +438,11 @@
             </div>
           </div>
         </header>
-
-        <div id="billingCurrentCard" class="panel-card" style="margin-bottom:16px;"></div>
+        <div id="billingCurrentCard" class="panel-card glass" style="margin-bottom:16px;"></div>
         <div id="billingUsageGrid" class="kpi-grid"></div>
         <h3 style="margin:18px 0 10px;">Available Plans</h3>
         <div id="billingPlansGrid" class="pricing-grid" style="margin-bottom:20px;"></div>
-        <div class="panel-card">
+        <div class="panel-card glass">
           <div class="panel-card-head"><h3>Billing History &amp; Invoices</h3></div>
           <div id="billingInvoicesWrap" class="table-wrap"></div>
         </div>
@@ -345,27 +452,27 @@
       <section id="view-settings" class="page-view">
         <header class="page-header">
           <div><h1>Team, Permissions &amp; Settings</h1><p class="subtitle">Manage workspace settings and team collaboration</p></div>
-          <div class="header-actions"><button id="newUserBtn" class="btn btn-coral" type="button">+ Invite Team Member</button></div>
+          <div class="header-actions"><button id="newUserBtn" class="btn btn-primary" type="button">+ Invite Team Member</button></div>
         </header>
         <div class="split-cards">
-          <div class="panel-card">
+          <div class="panel-card glass">
             <div class="panel-card-head"><h3>Workspace Settings</h3></div>
             <div class="card-pad">
               <div class="form-group"><label class="form-label" for="wsSettingsName">Workspace Name</label><input id="wsSettingsName" class="input-ctrl full" type="text" /></div>
               <div class="form-group"><label class="form-label" for="wsSettingsJson">Settings JSON</label><textarea id="wsSettingsJson" class="code-textarea" spellcheck="false"></textarea></div>
-              <button id="saveWsSettingsBtn" class="btn btn-dark" type="button">Save Workspace Settings</button>
+              <button id="saveWsSettingsBtn" class="btn btn-primary" type="button">Save Workspace Settings</button>
             </div>
           </div>
-          <div class="panel-card">
+          <div class="panel-card glass">
             <div class="panel-card-head"><h3>Emit Custom Event</h3></div>
             <div class="card-pad">
               <div class="form-group"><label class="form-label" for="manualEventName">Event Name</label><input id="manualEventName" class="input-ctrl full" type="text" placeholder="api_down" /></div>
               <div class="form-group"><label class="form-label" for="manualEventPayload">Event Payload JSON</label><textarea id="manualEventPayload" class="code-textarea" spellcheck="false">{"source":"manual"}</textarea></div>
-              <button id="emitManualEventBtn" class="btn btn-coral" type="button">Emit Event</button>
+              <button id="emitManualEventBtn" class="btn btn-primary" type="button">Emit Event</button>
             </div>
           </div>
         </div>
-        <div class="panel-card" style="margin-top:16px;">
+        <div class="panel-card glass" style="margin-top:16px;">
           <div class="panel-card-head"><h3>Workspace Members &amp; Roles</h3></div>
           <div id="usersTableWrap" class="table-wrap"></div>
         </div>
@@ -376,20 +483,20 @@
         <header class="page-header">
           <div><h1>Platform Admin Console</h1><p class="subtitle">Monitor platform revenue, usage, accounts, and dynamic pricing plans</p></div>
           <div class="header-actions">
-            <button id="adminNewPlanBtn" class="btn btn-coral" type="button">+ Create / Edit Plan</button>
+            <button id="adminNewPlanBtn" class="btn btn-primary" type="button">+ Create / Edit Plan</button>
             <button id="adminRefreshBtn" class="btn" type="button">Refresh</button>
           </div>
         </header>
         <div id="adminKpiGrid" class="kpi-grid"></div>
-        <div class="panel-card" style="margin-bottom:16px;">
+        <div class="panel-card glass" style="margin-bottom:16px;">
           <div class="panel-card-head"><h3>Customer Workspaces &amp; Subscriptions</h3></div>
           <div id="adminAccountsWrap" class="table-wrap"></div>
         </div>
-        <div class="panel-card" style="margin-bottom:16px;">
+        <div class="panel-card glass" style="margin-bottom:16px;">
           <div class="panel-card-head"><h3>Pricing Plans Configuration</h3></div>
           <div id="adminPlansWrap" class="table-wrap"></div>
         </div>
-        <div class="panel-card">
+        <div class="panel-card glass">
           <div class="panel-card-head"><h3>Platform Revenue Ledger</h3></div>
           <div id="adminInvoicesWrap" class="table-wrap"></div>
         </div>
@@ -397,11 +504,19 @@
     </main>
   </div>
 
-  <div id="contextMenu" class="context-menu hidden"></div>
+  <div id="contextMenu" class="context-menu glass hidden"></div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div id="cmdPaletteBackdrop" class="modal-backdrop">
+    <div class="cmd-palette glass">
+      <input id="cmdPaletteInput" class="cmd-input" type="search" placeholder="Type a command, workflow, or view..." />
+      <div id="cmdPaletteList" class="cmd-list"></div>
+    </div>
+  </div>
 
   <!-- 3-Pane Node Modal -->
   <div id="nodeModalBackdrop" class="modal-backdrop">
-    <div class="node-modal">
+    <div class="node-modal glass">
       <div class="modal-head">
         <div class="modal-head-left">
           <span id="modalGlyph" class="node-glyph">ND</span>
@@ -409,7 +524,7 @@
           <span id="modalTypeTag" class="badge badge-muted"></span>
         </div>
         <div class="modal-head-right">
-          <button id="modalExecuteBtn" class="btn btn-sm btn-coral" type="button">&#9654; Execute Workflow</button>
+          <button id="modalExecuteBtn" class="btn btn-sm btn-primary" type="button">&#9654; Execute Workflow</button>
           <button id="modalCloseBtn" class="btn btn-sm" type="button">Done</button>
         </div>
       </div>
@@ -438,16 +553,16 @@
 
   <!-- Generic Dialog Modal -->
   <div id="dialogBackdrop" class="modal-backdrop">
-    <div class="dialog-box">
+    <div class="dialog-box glass">
       <div class="modal-head"><strong id="dialogTitle">Dialog</strong><button id="dialogCloseBtn" class="icon-btn" type="button">&times;</button></div>
       <div id="dialogBody" class="dialog-body"></div>
     </div>
   </div>
 
-  <!-- Auth Modal (Login / Free Signup) -->
+  <!-- Auth Modal -->
   <div id="authOverlay" class="modal-backdrop">
-    <div class="auth-card">
-      <div class="modal-head" style="margin:-24px -24px 16px; border-radius:10px 10px 0 0;">
+    <div class="auth-card glass">
+      <div class="modal-head" style="margin:-24px -24px 16px; border-radius:12px 12px 0 0;">
         <div class="brand-row"><div class="brand-logo">RF</div><span class="brand-name">RustFlow</span></div>
         <button id="authCloseBtn" class="icon-btn" type="button">&times;</button>
       </div>
@@ -465,7 +580,7 @@
         <label class="form-label" for="authPassInput">Password</label>
         <input id="authPassInput" class="input-ctrl full" type="password" value="rustflow123" />
       </div>
-      <button id="authSubmitBtn" class="btn btn-coral btn-block" type="button">Sign In</button>
+      <button id="authSubmitBtn" class="btn btn-primary btn-block" type="button">Sign In</button>
       <button id="authToggleModeBtn" class="btn btn-block" type="button" style="margin-top:8px;">Create Free Account</button>
       <div class="muted-sm" style="margin-top:10px; text-align:center;">
         Platform Owner Demo: <code>admin@rustflow.local</code> / <code>rustflow123</code>
@@ -474,6 +589,7 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/crypto.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

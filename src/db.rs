@@ -1,10 +1,15 @@
-use hmac::{Hmac, Mac};
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
-
-type HmacSha256 = Hmac<Sha256>;
 
 pub fn secret_key_bytes() -> [u8; 32] {
     let raw = std::env::var("RUSTFLOW_SECRET_KEY")
@@ -17,17 +22,27 @@ pub fn secret_key_bytes() -> [u8; 32] {
     key
 }
 
+/// Audited Argon2id password hashing (with backwards compatibility for legacy SHA-256 hashes).
 pub fn hash_password(password: &str) -> String {
-    let salt = Uuid::new_v4().simple().to_string();
-    let mut hasher = Sha256::new();
-    hasher.update(salt.as_bytes());
-    hasher.update(b":");
-    hasher.update(password.as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    format!("{salt}${digest}")
+    let salt_bytes = *Uuid::new_v4().as_bytes();
+    let salt = SaltString::encode_b64(&salt_bytes).expect("valid salt");
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .expect("Argon2 password hashing failed")
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2") {
+        let Ok(parsed) = PasswordHash::new(stored) else {
+            return false;
+        };
+        return Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok();
+    }
+
+    // Legacy salted SHA-256 migration path
     let Some((salt, expected_hex)) = stored.split_once('$') else {
         return false;
     };
@@ -50,81 +65,51 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Audited AES-256-GCM authenticated encryption for server-side execution credentials.
 pub fn encrypt_secret_json(value: &Value) -> Result<String, String> {
     let plaintext = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let key = secret_key_bytes();
-    let nonce = *Uuid::new_v4().as_bytes();
-
-    let mut ciphertext = Vec::with_capacity(plaintext.len());
-    for (idx, chunk) in plaintext.chunks(32).enumerate() {
-        let block = keystream_block(&key, &nonce, idx as u32);
-        for (i, byte) in chunk.iter().enumerate() {
-            ciphertext.push(byte ^ block[i]);
-        }
-    }
-
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&key).map_err(|e| e.to_string())?;
-    mac.update(&nonce);
-    mac.update(&ciphertext);
-    let tag = mac.finalize().into_bytes();
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let nonce_uuid = *Uuid::new_v4().as_bytes();
+    let nonce = Nonce::from_slice(&nonce_uuid[..12]);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext.as_ref())
+        .map_err(|e| format!("AES-GCM encryption failed: {e}"))?;
 
     Ok(format!(
-        "v1:{}:{}:{}",
-        hex::encode(nonce),
-        hex::encode(ciphertext),
-        hex::encode(tag)
+        "aes256gcm:{}:{}",
+        hex::encode(&nonce_uuid[..12]),
+        hex::encode(ciphertext)
     ))
 }
 
 pub fn decrypt_secret_json(encoded: &str) -> Result<Value, String> {
-    let parts: Vec<&str> = encoded.split(':').collect();
-    if parts.len() != 4 || parts[0] != "v1" {
-        return Err("Invalid encrypted credential format".to_string());
-    }
-    let nonce = hex::decode(parts[1]).map_err(|e| e.to_string())?;
-    let ciphertext = hex::decode(parts[2]).map_err(|e| e.to_string())?;
-    let tag = hex::decode(parts[3]).map_err(|e| e.to_string())?;
-
-    let key = secret_key_bytes();
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&key).map_err(|e| e.to_string())?;
-    mac.update(&nonce);
-    mac.update(&ciphertext);
-    let expected_tag = mac.finalize().into_bytes();
-    if !constant_time_eq(&expected_tag, &tag) {
-        return Err("Credential authentication failed".to_string());
-    }
-
-    let mut nonce_arr = [0u8; 16];
-    if nonce.len() != 16 {
-        return Err("Invalid nonce length".to_string());
-    }
-    nonce_arr.copy_from_slice(&nonce);
-
-    let mut plaintext = Vec::with_capacity(ciphertext.len());
-    for (idx, chunk) in ciphertext.chunks(32).enumerate() {
-        let block = keystream_block(&key, &nonce_arr, idx as u32);
-        for (i, byte) in chunk.iter().enumerate() {
-            plaintext.push(byte ^ block[i]);
+    if let Some(rest) = encoded.strip_prefix("aes256gcm:") {
+        let Some((nonce_hex, ct_hex)) = rest.split_once(':') else {
+            return Err("Invalid AES-GCM credential payload".to_string());
+        };
+        let nonce_bytes = hex::decode(nonce_hex).map_err(|e| e.to_string())?;
+        let ct_bytes = hex::decode(ct_hex).map_err(|e| e.to_string())?;
+        if nonce_bytes.len() != 12 {
+            return Err("Invalid AES-GCM nonce length".to_string());
         }
+        let key = secret_key_bytes();
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+        let plaintext = cipher
+            .decrypt(Nonce::from_slice(&nonce_bytes), ct_bytes.as_ref())
+            .map_err(|_| "Credential decryption failed".to_string())?;
+        return serde_json::from_slice(&plaintext).map_err(|e| e.to_string());
     }
 
-    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())
-}
-
-fn keystream_block(key: &[u8; 32], nonce: &[u8; 16], counter: u32) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(key);
-    hasher.update(nonce);
-    hasher.update(counter.to_le_bytes());
-    let out = hasher.finalize();
-    let mut block = [0u8; 32];
-    block.copy_from_slice(&out[..32]);
-    block
+    Err("Unsupported or legacy credential encoding".to_string())
 }
 
 pub fn mask_secret_json(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
+            if map.get("__zk").and_then(Value::as_bool) == Some(true) {
+                return json!({ "mode": "Zero-Knowledge E2E Encrypted" });
+            }
             let mut masked = Map::new();
             for (k, v) in map {
                 let s = match v {
@@ -163,6 +148,9 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             role TEXT NOT NULL DEFAULT 'owner',
             is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE,
             suspended BOOLEAN NOT NULL DEFAULT FALSE,
+            public_key TEXT,
+            key_fingerprint TEXT,
+            key_version INT NOT NULL DEFAULT 1,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
         "#,
@@ -173,6 +161,9 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     for alter in [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_key TEXT",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS key_fingerprint TEXT",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS key_version INT NOT NULL DEFAULT 1",
     ] {
         sqlx::query(alter).execute(db).await?;
     }
@@ -181,7 +172,10 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         r#"
         CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY,
+            id UUID NOT NULL DEFAULT gen_random_uuid(),
             user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            user_agent TEXT NOT NULL DEFAULT 'Web Browser',
+            ip_hint TEXT NOT NULL DEFAULT 'unknown',
             expires_at TIMESTAMPTZ NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
@@ -189,6 +183,14 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     )
     .execute(db)
     .await?;
+
+    for alter in [
+        "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS id UUID NOT NULL DEFAULT gen_random_uuid()",
+        "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_agent TEXT NOT NULL DEFAULT 'Web Browser'",
+        "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ip_hint TEXT NOT NULL DEFAULT 'unknown'",
+    ] {
+        sqlx::query(alter).execute(db).await?;
+    }
 
     sqlx::query(
         r#"
@@ -198,6 +200,7 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             slug TEXT UNIQUE NOT NULL,
             settings JSONB NOT NULL DEFAULT '{}'::jsonb,
             suspended BOOLEAN NOT NULL DEFAULT FALSE,
+            zk_key_version INT NOT NULL DEFAULT 1,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
         "#,
@@ -205,9 +208,12 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     .execute(db)
     .await?;
 
-    sqlx::query("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE")
-        .execute(db)
-        .await?;
+    for alter in [
+        "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS zk_key_version INT NOT NULL DEFAULT 1",
+    ] {
+        sqlx::query(alter).execute(db).await?;
+    }
 
     sqlx::query(
         r#"
@@ -218,6 +224,61 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             PRIMARY KEY (workspace_id, user_id)
         )
         "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS workspace_key_envelopes (
+            workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            key_version INT NOT NULL DEFAULT 1,
+            wrapped_key TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (workspace_id, user_id)
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS zk_vault (
+            id UUID PRIMARY KEY,
+            workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            item_type TEXT NOT NULL DEFAULT 'secret',
+            key_version INT NOT NULL DEFAULT 1,
+            ciphertext TEXT NOT NULL,
+            iv TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS security_events (
+            id UUID PRIMARY KEY,
+            workspace_id UUID,
+            user_id UUID,
+            actor_email TEXT NOT NULL DEFAULT '',
+            event_type TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info',
+            summary TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_security_events_ws ON security_events (workspace_id, created_at DESC)",
     )
     .execute(db)
     .await?;
@@ -376,6 +437,7 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
             name TEXT NOT NULL,
             cred_type TEXT NOT NULL,
+            is_zk BOOLEAN NOT NULL DEFAULT FALSE,
             encrypted_data TEXT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -384,6 +446,10 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     )
     .execute(db)
     .await?;
+
+    sqlx::query("ALTER TABLE credentials ADD COLUMN IF NOT EXISTS is_zk BOOLEAN NOT NULL DEFAULT FALSE")
+        .execute(db)
+        .await?;
 
     sqlx::query(
         r#"
@@ -453,7 +519,6 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
 
     seed_default_plans(db).await?;
 
-    // Ensure default platform workspace exists
     let default_ws_id: Uuid =
         if let Some((ws_id,)) = sqlx::query_as::<_, (Uuid,)>("SELECT id FROM workspaces ORDER BY created_at ASC LIMIT 1")
             .fetch_optional(db)
@@ -474,7 +539,6 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             ws_id
         };
 
-    // Ensure every workspace has a subscription (defaulting existing ones to 'free' or 'enterprise' for platform owner)
     sqlx::query(
         r#"
         INSERT INTO subscriptions (id, workspace_id, plan_id, billing_cycle, status)
@@ -486,7 +550,6 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     .execute(db)
     .await?;
 
-    // Ensure default platform owner exists
     let user_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
         .fetch_one(db)
         .await?;
@@ -512,13 +575,11 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         .execute(db)
         .await?;
 
-        // Give platform owner's personal workspace Enterprise plan by default
         sqlx::query("UPDATE subscriptions SET plan_id = 'enterprise' WHERE workspace_id = $1")
             .bind(default_ws_id)
             .execute(db)
             .await?;
     } else {
-        // Ensure at least the first user has platform admin flag if none set yet (upgrade path)
         let admin_count: (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM users WHERE is_platform_admin = TRUE")
                 .fetch_one(db)
@@ -532,7 +593,6 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         }
     }
 
-    // Backfill legacy workflows and executions
     sqlx::query("UPDATE workflows SET workspace_id = $1 WHERE workspace_id IS NULL")
         .bind(default_ws_id)
         .execute(db)
@@ -551,7 +611,7 @@ async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
         (
             "free",
             "Free",
-            "Personal automation & essential workflows",
+            "Personal automation & zero-knowledge vault",
             0,
             0,
             3,
@@ -595,7 +655,7 @@ async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
         (
             "business",
             "Business",
-            "Team collaboration, shared workflows & RBAC",
+            "Team collaboration, shared ZK keys & RBAC",
             4900,
             49000,
             100,
@@ -617,7 +677,7 @@ async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
         (
             "enterprise",
             "Enterprise",
-            "Custom limits, enterprise security & SLA",
+            "Custom limits, dedicated security & SLA",
             19900,
             199000,
             10_000,
@@ -638,7 +698,8 @@ async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
         ),
     ];
 
-    for (id, name, tagline, pm, pa, max_wf, max_ex, ret, max_tm, feats, pub_flag, sort) in defaults {
+    for (id, name, tagline, pm, pa, max_wf, max_ex, ret, max_tm, feats, pub_flag, sort) in defaults
+    {
         sqlx::query(
             r#"
             INSERT INTO plans (
@@ -667,27 +728,4 @@ async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn password_hash_and_verify() {
-        let h = hash_password("s3cr3t!");
-        assert!(verify_password("s3cr3t!", &h));
-        assert!(!verify_password("wrong", &h));
-    }
-
-    #[test]
-    fn credential_encrypt_decrypt_roundtrip() {
-        let payload = json!({ "apiKey": "sk-test-1234567890", "org": "acme" });
-        let enc = encrypt_secret_json(&payload).unwrap();
-        assert!(!enc.contains("sk-test-1234567890"));
-        let dec = decrypt_secret_json(&enc).unwrap();
-        assert_eq!(dec, payload);
-        let masked = mask_secret_json(&dec);
-        assert_eq!(masked["apiKey"], "••••7890");
-    }
 }

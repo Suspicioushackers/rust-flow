@@ -16,6 +16,7 @@ use crate::{
     },
     db::{hash_password, verify_password},
     models::{UserRow, WorkspaceRow},
+    security::record_security_event,
     ApiError, AppState,
 };
 
@@ -45,6 +46,9 @@ struct UserAuthRow {
     role: String,
     is_platform_admin: bool,
     suspended: bool,
+    public_key: Option<String>,
+    key_fingerprint: Option<String>,
+    key_version: i32,
     created_at: String,
 }
 
@@ -86,7 +90,7 @@ fn default_editor_role() -> String {
     "editor".to_string()
 }
 
-fn extract_token(headers: &HeaderMap) -> Option<String> {
+pub fn extract_token(headers: &HeaderMap) -> Option<String> {
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -123,6 +127,26 @@ fn extract_requested_workspace(headers: &HeaderMap) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s.trim()).ok())
 }
 
+fn extract_device_meta(headers: &HeaderMap) -> (String, String) {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("Web Browser")
+        .chars()
+        .take(120)
+        .collect();
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .unwrap_or("direct")
+        .trim()
+        .chars()
+        .take(45)
+        .collect();
+    (ua, ip)
+}
+
 pub async fn require_auth(
     db: &PgPool,
     default_workspace_id: Uuid,
@@ -135,6 +159,7 @@ pub async fn require_auth(
         r#"
         SELECT
             u.id, u.email, u.name, u.role, u.is_platform_admin, u.suspended,
+            u.public_key, u.key_fingerprint, u.key_version,
             to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM sessions s
         JOIN users u ON u.id = s.user_id
@@ -182,7 +207,6 @@ pub async fn require_auth(
             }
             (req_ws, role)
         } else {
-            // Fall back to user's own workspace if stale localStorage header was sent
             resolve_primary_workspace(db, user.id, default_workspace_id).await?
         }
     } else {
@@ -230,16 +254,24 @@ async fn resolve_primary_workspace(
     Ok((default_workspace_id, "viewer".to_string()))
 }
 
-async fn create_session(db: &PgPool, user_id: Uuid) -> Result<String, ApiError> {
+async fn create_session(
+    db: &PgPool,
+    user_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<String, ApiError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let (ua, ip) = extract_device_meta(headers);
     sqlx::query(
         r#"
-        INSERT INTO sessions (token, user_id, expires_at)
-        VALUES ($1, $2, NOW() + INTERVAL '14 days')
+        INSERT INTO sessions (token, id, user_id, user_agent, ip_hint, expires_at)
+        VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '14 days')
         "#,
     )
     .bind(&token)
+    .bind(Uuid::new_v4())
     .bind(user_id)
+    .bind(ua)
+    .bind(ip)
     .execute(db)
     .await
     .map_err(ApiError::internal)?;
@@ -252,6 +284,7 @@ fn session_cookie_header(token: &str) -> String {
 
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let email = req.email.trim().to_lowercase();
@@ -259,6 +292,7 @@ pub async fn login(
         r#"
         SELECT
             id, email, name, password_hash, role, is_platform_admin, suspended,
+            public_key, key_fingerprint, key_version,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM users
         WHERE LOWER(email) = $1
@@ -267,8 +301,24 @@ pub async fn login(
     .bind(&email)
     .fetch_optional(&state.db)
     .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Invalid email or password"))?;
+    .map_err(ApiError::internal)?;
+
+    let Some(user) = user else {
+        record_security_event(
+            &state.db,
+            None,
+            None,
+            &email,
+            "login_failed",
+            "warn",
+            &format!("Failed sign-in attempt for {email}"),
+        )
+        .await;
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "Invalid email or password",
+        ));
+    };
 
     if user.suspended {
         return Err(ApiError::with_code(
@@ -279,13 +329,34 @@ pub async fn login(
     }
 
     if !verify_password(&req.password, &user.password_hash) {
+        record_security_event(
+            &state.db,
+            None,
+            Some(user.id),
+            &email,
+            "login_failed",
+            "warn",
+            "Invalid password attempt",
+        )
+        .await;
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "Invalid email or password",
         ));
     }
 
-    let token = create_session(&state.db, user.id).await?;
+    let token = create_session(&state.db, user.id, &headers).await?;
+    record_security_event(
+        &state.db,
+        None,
+        Some(user.id),
+        &user.email,
+        "login_success",
+        "info",
+        "Signed in to new session",
+    )
+    .await;
+
     let safe_user = UserRow {
         id: user.id,
         email: user.email,
@@ -293,6 +364,9 @@ pub async fn login(
         role: user.role,
         is_platform_admin: user.is_platform_admin,
         suspended: user.suspended,
+        public_key: user.public_key,
+        key_fingerprint: user.key_fingerprint,
+        key_version: user.key_version,
         created_at: user.created_at,
     };
 
@@ -303,9 +377,9 @@ pub async fn login(
     ))
 }
 
-/// Public free signup: creates isolated user, personal workspace, and Free subscription.
 pub async fn register(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let email = req.email.trim().to_lowercase();
@@ -338,6 +412,7 @@ pub async fn register(
         VALUES ($1, $2, $3, $4, 'owner', FALSE, FALSE)
         RETURNING
             id, email, name, role, is_platform_admin, suspended,
+            public_key, key_fingerprint, key_version,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )
@@ -349,7 +424,6 @@ pub async fn register(
     .await
     .map_err(ApiError::internal)?;
 
-    // Auto-create isolated personal workspace + Free subscription
     let personal_ws_id = Uuid::new_v4();
     let slug = format!("ws-{}", &personal_ws_id.simple().to_string()[..8]);
     let ws_name = format!("{name}'s Workspace");
@@ -388,7 +462,18 @@ pub async fn register(
     .await
     .map_err(ApiError::internal)?;
 
-    let token = create_session(&state.db, user.id).await?;
+    let token = create_session(&state.db, user.id, &headers).await?;
+    record_security_event(
+        &state.db,
+        Some(personal_ws_id),
+        Some(user.id),
+        &user.email,
+        "account_registered",
+        "info",
+        "Registered free account & isolated personal workspace",
+    )
+    .await;
+
     Ok((
         StatusCode::CREATED,
         [(header::SET_COOKIE, session_cookie_header(&token))],
@@ -430,7 +515,7 @@ pub async fn me(
     let workspaces = sqlx::query_as::<_, WorkspaceRow>(
         r#"
         SELECT
-            w.id, w.name, w.slug, w.settings, w.suspended,
+            w.id, w.name, w.slug, w.settings, w.suspended, w.zk_key_version,
             to_char(w.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM workspaces w
         JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -466,6 +551,7 @@ pub async fn list_users(
         r#"
         SELECT
             u.id, u.email, u.name, wm.role AS role, u.is_platform_admin, u.suspended,
+            u.public_key, u.key_fingerprint, u.key_version,
             to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM workspace_members wm
         JOIN users u ON u.id = wm.user_id
@@ -503,7 +589,6 @@ pub async fn create_user(
         ));
     }
     if role == "viewer" && !plan_has_feature(&plan, "advanced_permissions") {
-        // Still allow editor/admin; viewer/custom RBAC can be gated if needed, or allowed on Business+
         return Err(ApiError::with_extra(
             StatusCode::PAYMENT_REQUIRED,
             "PLAN_FEATURE_REQUIRED",
@@ -521,11 +606,11 @@ pub async fn create_user(
         ));
     }
 
-    // If user already exists, attach them to this workspace; otherwise create user
     let existing_user: Option<UserRow> = sqlx::query_as(
         r#"
         SELECT
             id, email, name, role, is_platform_admin, suspended,
+            public_key, key_fingerprint, key_version,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM users WHERE LOWER(email) = $1
         "#,
@@ -546,6 +631,7 @@ pub async fn create_user(
             VALUES ($1, $2, $3, $4, $5, FALSE, FALSE)
             RETURNING
                 id, email, name, role, is_platform_admin, suspended,
+                public_key, key_fingerprint, key_version,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
             "#,
         )
@@ -572,6 +658,17 @@ pub async fn create_user(
     .execute(&state.db)
     .await
     .map_err(ApiError::internal)?;
+
+    record_security_event(
+        &state.db,
+        Some(ctx.workspace_id),
+        Some(ctx.user.id),
+        &ctx.user.email,
+        "member_added",
+        "info",
+        &format!("Added {} with role '{}'", user.email, role),
+    )
+    .await;
 
     Ok((StatusCode::CREATED, Json(user)))
 }
@@ -613,6 +710,7 @@ pub async fn update_user_role(
         r#"
         SELECT
             u.id, u.email, u.name, wm.role AS role, u.is_platform_admin, u.suspended,
+            u.public_key, u.key_fingerprint, u.key_version,
             to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM users u
         JOIN workspace_members wm ON wm.user_id = u.id
@@ -657,6 +755,26 @@ pub async fn delete_user(
     if res.rows_affected() == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Member not found"));
     }
+    // Also revoke their wrapped zero-knowledge key envelope
+    let _ = sqlx::query(
+        "DELETE FROM workspace_key_envelopes WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(ctx.workspace_id)
+    .bind(id)
+    .execute(&state.db)
+    .await;
+
+    record_security_event(
+        &state.db,
+        Some(ctx.workspace_id),
+        Some(ctx.user.id),
+        &ctx.user.email,
+        "member_revoked",
+        "warn",
+        &format!("Removed member {id} and revoked ZK workspace key envelope"),
+    )
+    .await;
+
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -668,7 +786,7 @@ pub async fn list_workspaces(
     let rows = sqlx::query_as::<_, WorkspaceRow>(
         r#"
         SELECT
-            w.id, w.name, w.slug, w.settings, w.suspended,
+            w.id, w.name, w.slug, w.settings, w.suspended, w.zk_key_version,
             to_char(w.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM workspaces w
         JOIN workspace_members wm ON wm.workspace_id = w.id
@@ -724,7 +842,7 @@ pub async fn create_workspace(
         INSERT INTO workspaces (id, name, slug, settings, suspended)
         VALUES ($1, $2, $3, $4, FALSE)
         RETURNING
-            id, name, slug, settings, suspended,
+            id, name, slug, settings, suspended, zk_key_version,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )
@@ -782,7 +900,7 @@ pub async fn update_workspace(
         r#"
         UPDATE workspaces SET name = $2, settings = $3 WHERE id = $1
         RETURNING
-            id, name, slug, settings, suspended,
+            id, name, slug, settings, suspended, zk_key_version,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )

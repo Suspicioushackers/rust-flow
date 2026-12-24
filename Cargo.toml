@@ -2,7 +2,7 @@
 name = "rust-flow"
 version = "0.1.0"
 edition = "2021"
-description = "RustFlow — Lightweight, self-hosted n8n-equivalent workflow automation platform"
+description = "RustFlow — Zero-Knowledge, n8n-equivalent workflow automation SaaS"
 
 [dependencies]
 axum = "0.8"
@@ -17,6 +17,8 @@ tower-http = { version = "0.6", features = ["fs", "cors"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+aes-gcm = "0.10"
+argon2 = "0.5"
 
 [profile.release]
 strip = true

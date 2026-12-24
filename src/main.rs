@@ -1,11 +1,13 @@
 mod admin;
 mod ai;
+mod ai_assist;
 mod auth;
 mod billing;
 mod db;
 mod executor;
 mod models;
 mod scheduler;
+mod security;
 mod templates;
 
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
@@ -146,6 +148,8 @@ struct TogglePayload {
 struct CredentialPayload {
     name: String,
     cred_type: String,
+    #[serde(default)]
+    is_zk: bool,
     data: Value,
 }
 
@@ -251,6 +255,28 @@ async fn main() {
         .route("/api/billing/cancel", post(billing::cancel_subscription))
         .route("/api/billing/resume", post(billing::resume_subscription))
         .route("/api/billing/renew", post(billing::renew_subscription))
+        // Security Dashboard, Zero-Knowledge Keys & Vault, Gamification, AI Assistant
+        .route("/api/security/overview", get(security::get_security_overview))
+        .route("/api/security/public-key", post(security::register_public_key))
+        .route(
+            "/api/security/envelopes",
+            post(security::save_workspace_envelopes),
+        )
+        .route("/api/security/vault", post(security::create_vault_item))
+        .route(
+            "/api/security/vault/{id}",
+            delete(security::delete_vault_item),
+        )
+        .route(
+            "/api/security/sessions/{id}",
+            delete(security::revoke_session),
+        )
+        .route(
+            "/api/security/sessions/revoke-others",
+            post(security::revoke_other_sessions),
+        )
+        .route("/api/gamification", get(security::get_gamification))
+        .route("/api/ai/assist", post(ai_assist::ai_assistant))
         // Platform Owner Admin Dashboard
         .route("/api/admin/overview", get(admin::get_admin_overview))
         .route("/api/admin/plans", post(admin::upsert_plan))
@@ -992,10 +1018,10 @@ async fn list_credentials(
     headers: HeaderMap,
 ) -> Result<Json<Vec<CredentialSummary>>, ApiError> {
     let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
-    let rows: Vec<(Uuid, Uuid, String, String, String, String)> = sqlx::query_as(
+    let rows: Vec<(Uuid, Uuid, String, String, bool, String, String)> = sqlx::query_as(
         r#"
         SELECT
-            id, workspace_id, name, cred_type, encrypted_data,
+            id, workspace_id, name, cred_type, is_zk, encrypted_data,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
         FROM credentials
         WHERE workspace_id = $1
@@ -1009,15 +1035,20 @@ async fn list_credentials(
 
     let summaries = rows
         .into_iter()
-        .map(|(id, workspace_id, name, cred_type, enc, updated_at)| {
-            let masked = decrypt_secret_json(&enc)
-                .map(|v| mask_secret_json(&v))
-                .unwrap_or_else(|_| json!({}));
+        .map(|(id, workspace_id, name, cred_type, is_zk, enc, updated_at)| {
+            let masked = if is_zk {
+                json!({ "mode": "Zero-Knowledge E2E" })
+            } else {
+                decrypt_secret_json(&enc)
+                    .map(|v| mask_secret_json(&v))
+                    .unwrap_or_else(|_| json!({}))
+            };
             CredentialSummary {
                 id,
                 workspace_id,
                 name,
                 cred_type,
+                is_zk,
                 fields_masked: masked,
                 updated_at,
             }
@@ -1047,13 +1078,21 @@ async fn create_credential(
     }
 
     let id = Uuid::new_v4();
-    let enc = encrypt_secret_json(&req.data).map_err(ApiError::internal)?;
-    let masked = mask_secret_json(&req.data);
+    let enc = if req.is_zk {
+        serde_json::to_string(&req.data).map_err(ApiError::internal)?
+    } else {
+        encrypt_secret_json(&req.data).map_err(ApiError::internal)?
+    };
+    let masked = if req.is_zk {
+        json!({ "mode": "Zero-Knowledge E2E" })
+    } else {
+        mask_secret_json(&req.data)
+    };
 
     let (updated_at,): (String,) = sqlx::query_as(
         r#"
-        INSERT INTO credentials (id, workspace_id, name, cred_type, encrypted_data, updated_at)
-        VALUES ($1, $2, $3, $4, $5, NOW())
+        INSERT INTO credentials (id, workspace_id, name, cred_type, is_zk, encrypted_data, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW())
         RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
         "#,
     )
@@ -1061,6 +1100,7 @@ async fn create_credential(
     .bind(ctx.workspace_id)
     .bind(req.name.trim())
     .bind(req.cred_type.trim())
+    .bind(req.is_zk)
     .bind(enc)
     .fetch_one(&state.db)
     .await
@@ -1073,6 +1113,7 @@ async fn create_credential(
             workspace_id: ctx.workspace_id,
             name: req.name.trim().to_string(),
             cred_type: req.cred_type.trim().to_string(),
+            is_zk: req.is_zk,
             fields_masked: masked,
             updated_at,
         }),
@@ -1092,13 +1133,21 @@ async fn update_credential(
             "Viewer role is read-only",
         ));
     }
-    let enc = encrypt_secret_json(&req.data).map_err(ApiError::internal)?;
-    let masked = mask_secret_json(&req.data);
+    let enc = if req.is_zk {
+        serde_json::to_string(&req.data).map_err(ApiError::internal)?
+    } else {
+        encrypt_secret_json(&req.data).map_err(ApiError::internal)?
+    };
+    let masked = if req.is_zk {
+        json!({ "mode": "Zero-Knowledge E2E" })
+    } else {
+        mask_secret_json(&req.data)
+    };
 
     let updated: Option<(String,)> = sqlx::query_as(
         r#"
         UPDATE credentials
-        SET name = $3, cred_type = $4, encrypted_data = $5, updated_at = NOW()
+        SET name = $3, cred_type = $4, is_zk = $5, encrypted_data = $6, updated_at = NOW()
         WHERE id = $1 AND workspace_id = $2
         RETURNING to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
         "#,
@@ -1107,6 +1156,7 @@ async fn update_credential(
     .bind(ctx.workspace_id)
     .bind(req.name.trim())
     .bind(req.cred_type.trim())
+    .bind(req.is_zk)
     .bind(enc)
     .fetch_optional(&state.db)
     .await
@@ -1120,6 +1170,7 @@ async fn update_credential(
         workspace_id: ctx.workspace_id,
         name: req.name.trim().to_string(),
         cred_type: req.cred_type.trim().to_string(),
+        is_zk: req.is_zk,
         fields_masked: masked,
         updated_at,
     }))
