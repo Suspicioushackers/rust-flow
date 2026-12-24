@@ -1,5 +1,5 @@
 use hmac::{Hmac, Mac};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -50,7 +50,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Encrypts a JSON object using a SHA-256 CTR keystream + HMAC-SHA256 tag.
 pub fn encrypt_secret_json(value: &Value) -> Result<String, String> {
     let plaintext = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let key = secret_key_bytes();
@@ -92,7 +91,7 @@ pub fn decrypt_secret_json(encoded: &str) -> Result<Value, String> {
     mac.update(&ciphertext);
     let expected_tag = mac.finalize().into_bytes();
     if !constant_time_eq(&expected_tag, &tag) {
-        return Err("Credential authentication failed (invalid RUSTFLOW_SECRET_KEY?)".to_string());
+        return Err("Credential authentication failed".to_string());
     }
 
     let mut nonce_arr = [0u8; 16];
@@ -161,13 +160,22 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             email TEXT UNIQUE NOT NULL,
             name TEXT NOT NULL,
             password_hash TEXT NOT NULL,
-            role TEXT NOT NULL DEFAULT 'editor',
+            role TEXT NOT NULL DEFAULT 'owner',
+            is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE,
+            suspended BOOLEAN NOT NULL DEFAULT FALSE,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
         "#,
     )
     .execute(db)
     .await?;
+
+    for alter in [
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE",
+    ] {
+        sqlx::query(alter).execute(db).await?;
+    }
 
     sqlx::query(
         r#"
@@ -189,6 +197,86 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             name TEXT NOT NULL,
             slug TEXT UNIQUE NOT NULL,
             settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+            suspended BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query("ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS suspended BOOLEAN NOT NULL DEFAULT FALSE")
+        .execute(db)
+        .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS workspace_members (
+            workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL DEFAULT 'editor',
+            PRIMARY KEY (workspace_id, user_id)
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS plans (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            tagline TEXT NOT NULL DEFAULT '',
+            price_monthly_cents INT NOT NULL DEFAULT 0,
+            price_annual_cents INT NOT NULL DEFAULT 0,
+            max_active_workflows INT NOT NULL DEFAULT 3,
+            max_monthly_executions INT NOT NULL DEFAULT 500,
+            retention_days INT NOT NULL DEFAULT 7,
+            max_team_members INT NOT NULL DEFAULT 1,
+            features JSONB NOT NULL DEFAULT '{}'::jsonb,
+            is_public BOOLEAN NOT NULL DEFAULT TRUE,
+            sort_order INT NOT NULL DEFAULT 0
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            id UUID PRIMARY KEY,
+            workspace_id UUID UNIQUE NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            plan_id TEXT NOT NULL REFERENCES plans(id),
+            billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+            status TEXT NOT NULL DEFAULT 'active',
+            cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE,
+            current_period_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            current_period_end TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '30 days'),
+            payment_method_last4 TEXT,
+            payment_brand TEXT,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS invoices (
+            id UUID PRIMARY KEY,
+            invoice_number TEXT UNIQUE NOT NULL,
+            workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            subscription_id UUID,
+            plan_id TEXT NOT NULL,
+            billing_cycle TEXT NOT NULL,
+            amount_cents INT NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'usd',
+            status TEXT NOT NULL DEFAULT 'paid',
+            description TEXT NOT NULL DEFAULT '',
+            payment_method TEXT NOT NULL DEFAULT 'Card',
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
         "#,
@@ -198,11 +286,12 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
 
     sqlx::query(
         r#"
-        CREATE TABLE IF NOT EXISTS workspace_members (
+        CREATE TABLE IF NOT EXISTS workspace_usage (
             workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-            user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            role TEXT NOT NULL DEFAULT 'editor',
-            PRIMARY KEY (workspace_id, user_id)
+            period TEXT NOT NULL,
+            executions_count INT NOT NULL DEFAULT 0,
+            ai_calls_count INT NOT NULL DEFAULT 0,
+            PRIMARY KEY (workspace_id, period)
         )
         "#,
     )
@@ -362,7 +451,9 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     .execute(db)
     .await?;
 
-    // Ensure default workspace exists
+    seed_default_plans(db).await?;
+
+    // Ensure default platform workspace exists
     let default_ws_id: Uuid =
         if let Some((ws_id,)) = sqlx::query_as::<_, (Uuid,)>("SELECT id FROM workspaces ORDER BY created_at ASC LIMIT 1")
             .fetch_optional(db)
@@ -374,7 +465,7 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             sqlx::query(
                 r#"
                 INSERT INTO workspaces (id, name, slug, settings)
-                VALUES ($1, 'Default Workspace', 'default', '{"timezone":"UTC","max_execution_seconds":60}'::jsonb)
+                VALUES ($1, 'Platform Workspace', 'platform', '{"timezone":"UTC"}'::jsonb)
                 "#,
             )
             .bind(ws_id)
@@ -383,7 +474,19 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
             ws_id
         };
 
-    // Ensure default owner user exists
+    // Ensure every workspace has a subscription (defaulting existing ones to 'free' or 'enterprise' for platform owner)
+    sqlx::query(
+        r#"
+        INSERT INTO subscriptions (id, workspace_id, plan_id, billing_cycle, status)
+        SELECT gen_random_uuid(), w.id, 'free', 'monthly', 'active'
+        FROM workspaces w
+        WHERE NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.workspace_id = w.id)
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    // Ensure default platform owner exists
     let user_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
         .fetch_one(db)
         .await?;
@@ -392,8 +495,8 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         let hash = hash_password("rustflow123");
         sqlx::query(
             r#"
-            INSERT INTO users (id, email, name, password_hash, role)
-            VALUES ($1, 'admin@rustflow.local', 'Workspace Owner', $2, 'owner')
+            INSERT INTO users (id, email, name, password_hash, role, is_platform_admin)
+            VALUES ($1, 'admin@rustflow.local', 'Platform Owner', $2, 'owner', TRUE)
             "#,
         )
         .bind(admin_id)
@@ -408,9 +511,28 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         .bind(admin_id)
         .execute(db)
         .await?;
+
+        // Give platform owner's personal workspace Enterprise plan by default
+        sqlx::query("UPDATE subscriptions SET plan_id = 'enterprise' WHERE workspace_id = $1")
+            .bind(default_ws_id)
+            .execute(db)
+            .await?;
+    } else {
+        // Ensure at least the first user has platform admin flag if none set yet (upgrade path)
+        let admin_count: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM users WHERE is_platform_admin = TRUE")
+                .fetch_one(db)
+                .await?;
+        if admin_count.0 == 0 {
+            sqlx::query(
+                "UPDATE users SET is_platform_admin = TRUE WHERE id = (SELECT id FROM users ORDER BY created_at ASC LIMIT 1)",
+            )
+            .execute(db)
+            .await?;
+        }
     }
 
-    // Backfill legacy workflows and executions into default workspace
+    // Backfill legacy workflows and executions
     sqlx::query("UPDATE workflows SET workspace_id = $1 WHERE workspace_id IS NULL")
         .bind(default_ws_id)
         .execute(db)
@@ -424,10 +546,132 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
     Ok(default_ws_id)
 }
 
+async fn seed_default_plans(db: &PgPool) -> Result<(), sqlx::Error> {
+    let defaults = [
+        (
+            "free",
+            "Free",
+            "Personal automation & essential workflows",
+            0,
+            0,
+            3,
+            500,
+            7,
+            1,
+            json!({
+                "ai_nodes": false,
+                "schedules": false,
+                "advanced_nodes": false,
+                "team_collab": false,
+                "advanced_permissions": false,
+                "enterprise_security": false,
+                "support": "Community"
+            }),
+            true,
+            1,
+        ),
+        (
+            "pro",
+            "Pro",
+            "Advanced automation, schedules & AI agents",
+            1900,
+            19000,
+            25,
+            10_000,
+            30,
+            3,
+            json!({
+                "ai_nodes": true,
+                "schedules": true,
+                "advanced_nodes": true,
+                "team_collab": false,
+                "advanced_permissions": false,
+                "enterprise_security": false,
+                "support": "Email Priority"
+            }),
+            true,
+            2,
+        ),
+        (
+            "business",
+            "Business",
+            "Team collaboration, shared workflows & RBAC",
+            4900,
+            49000,
+            100,
+            100_000,
+            90,
+            25,
+            json!({
+                "ai_nodes": true,
+                "schedules": true,
+                "advanced_nodes": true,
+                "team_collab": true,
+                "advanced_permissions": true,
+                "enterprise_security": false,
+                "support": "24/7 Business"
+            }),
+            true,
+            3,
+        ),
+        (
+            "enterprise",
+            "Enterprise",
+            "Custom limits, enterprise security & SLA",
+            19900,
+            199000,
+            10_000,
+            1_000_000,
+            365,
+            500,
+            json!({
+                "ai_nodes": true,
+                "schedules": true,
+                "advanced_nodes": true,
+                "team_collab": true,
+                "advanced_permissions": true,
+                "enterprise_security": true,
+                "support": "Dedicated SLA"
+            }),
+            true,
+            4,
+        ),
+    ];
+
+    for (id, name, tagline, pm, pa, max_wf, max_ex, ret, max_tm, feats, pub_flag, sort) in defaults {
+        sqlx::query(
+            r#"
+            INSERT INTO plans (
+                id, name, tagline, price_monthly_cents, price_annual_cents,
+                max_active_workflows, max_monthly_executions, retention_days,
+                max_team_members, features, is_public, sort_order
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (id) DO NOTHING
+            "#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(tagline)
+        .bind(pm)
+        .bind(pa)
+        .bind(max_wf)
+        .bind(max_ex)
+        .bind(ret)
+        .bind(max_tm)
+        .bind(feats)
+        .bind(pub_flag)
+        .bind(sort)
+        .execute(db)
+        .await?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn password_hash_and_verify() {

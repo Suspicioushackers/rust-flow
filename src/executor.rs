@@ -1021,8 +1021,13 @@ async fn run_emit_event(
                     && n.node_type == NodeType::EventTrigger
                     && n.config.get("event_name").and_then(Value::as_str) == Some(event_name.as_str())
             });
-            if listens {
+            if listens
+                && crate::billing::enforce_execution_entitlement(&ctx.db, ctx.workspace_id, &nodes)
+                    .await
+                    .is_ok()
+            {
                 triggered_count += 1;
+                let _ = crate::billing::increment_execution_usage(&ctx.db, ctx.workspace_id, 0).await;
                 let sub_ctx = ExecutionContext {
                     db: ctx.db.clone(),
                     http: ctx.http.clone(),

@@ -91,6 +91,22 @@ impl NodeType {
             NodeType::Log => "log",
         }
     }
+
+    /// Feature gate required to run this node on a subscription plan.
+    pub fn required_feature(&self) -> Option<&'static str> {
+        match self {
+            NodeType::AiAgent | NodeType::LlmChat => Some("ai_nodes"),
+            NodeType::ScheduleTrigger | NodeType::EventTrigger | NodeType::EmitEvent => {
+                Some("schedules")
+            }
+            NodeType::LoopItems
+            | NodeType::Switch
+            | NodeType::CodeTransform
+            | NodeType::Merge
+            | NodeType::DataTable => Some("advanced_nodes"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +145,8 @@ pub struct UserRow {
     pub email: String,
     pub name: String,
     pub role: String,
+    pub is_platform_admin: bool,
+    pub suspended: bool,
     pub created_at: String,
 }
 
@@ -138,6 +156,53 @@ pub struct WorkspaceRow {
     pub name: String,
     pub slug: String,
     pub settings: Value,
+    pub suspended: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct PlanRow {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub price_monthly_cents: i32,
+    pub price_annual_cents: i32,
+    pub max_active_workflows: i32,
+    pub max_monthly_executions: i32,
+    pub retention_days: i32,
+    pub max_team_members: i32,
+    pub features: Value,
+    pub is_public: bool,
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SubscriptionRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub plan_id: String,
+    pub billing_cycle: String,
+    pub status: String,
+    pub cancel_at_period_end: bool,
+    pub current_period_start: String,
+    pub current_period_end: String,
+    pub payment_method_last4: Option<String>,
+    pub payment_brand: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct InvoiceRow {
+    pub id: Uuid,
+    pub invoice_number: String,
+    pub workspace_id: Uuid,
+    pub plan_id: String,
+    pub billing_cycle: String,
+    pub amount_cents: i32,
+    pub currency: String,
+    pub status: String,
+    pub description: String,
+    pub payment_method: String,
     pub created_at: String,
 }
 

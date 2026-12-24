@@ -10,6 +10,10 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    billing::{
+        enforce_team_invite_entitlement, load_usage_snapshot, load_workspace_plan_and_sub,
+        plan_has_feature,
+    },
     db::{hash_password, verify_password},
     models::{UserRow, WorkspaceRow},
     ApiError, AppState,
@@ -24,10 +28,7 @@ pub struct AuthContext {
 
 impl AuthContext {
     pub fn can_write(&self) -> bool {
-        matches!(
-            self.effective_role.as_str(),
-            "owner" | "admin" | "editor"
-        )
+        matches!(self.effective_role.as_str(), "owner" | "admin" | "editor")
     }
 
     pub fn is_admin(&self) -> bool {
@@ -42,6 +43,8 @@ struct UserAuthRow {
     name: String,
     password_hash: String,
     role: String,
+    is_platform_admin: bool,
+    suspended: bool,
     created_at: String,
 }
 
@@ -88,7 +91,10 @@ fn extract_token(headers: &HeaderMap) -> Option<String> {
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
     {
-        if let Some(tok) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+        if let Some(tok) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
             let trimmed = tok.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -128,10 +134,7 @@ pub async fn require_auth(
     let user = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT
-            u.id,
-            u.email,
-            u.name,
-            u.role,
+            u.id, u.email, u.name, u.role, u.is_platform_admin, u.suspended,
             to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM sessions s
         JOIN users u ON u.id = s.user_id
@@ -144,29 +147,46 @@ pub async fn require_auth(
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Session expired or invalid"))?;
 
-    let requested_ws = extract_requested_workspace(headers).unwrap_or(default_workspace_id);
-    let ws_exists: Option<(Uuid,)> =
-        sqlx::query_as("SELECT id FROM workspaces WHERE id = $1")
-            .bind(requested_ws)
-            .fetch_optional(db)
-            .await
-            .map_err(ApiError::internal)?;
+    if user.suspended {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "ACCOUNT_SUSPENDED",
+            "Your account has been suspended. Contact support.",
+        ));
+    }
 
-    let workspace_id = ws_exists.map(|x| x.0).unwrap_or(default_workspace_id);
+    let requested_ws = extract_requested_workspace(headers);
 
-    let member_role: Option<(String,)> = sqlx::query_as(
-        "SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2",
-    )
-    .bind(workspace_id)
-    .bind(user.id)
-    .fetch_optional(db)
-    .await
-    .map_err(ApiError::internal)?;
+    let (workspace_id, effective_role) = if let Some(req_ws) = requested_ws {
+        let membership: Option<(String, bool)> = sqlx::query_as(
+            r#"
+            SELECT wm.role, w.suspended
+            FROM workspace_members wm
+            JOIN workspaces w ON w.id = wm.workspace_id
+            WHERE wm.workspace_id = $1 AND wm.user_id = $2
+            "#,
+        )
+        .bind(req_ws)
+        .bind(user.id)
+        .fetch_optional(db)
+        .await
+        .map_err(ApiError::internal)?;
 
-    let effective_role = if matches!(user.role.as_str(), "owner" | "admin") {
-        user.role.clone()
+        if let Some((role, ws_suspended)) = membership {
+            if ws_suspended && !user.is_platform_admin {
+                return Err(ApiError::with_code(
+                    StatusCode::FORBIDDEN,
+                    "ACCOUNT_SUSPENDED",
+                    "This workspace has been suspended.",
+                ));
+            }
+            (req_ws, role)
+        } else {
+            // Fall back to user's own workspace if stale localStorage header was sent
+            resolve_primary_workspace(db, user.id, default_workspace_id).await?
+        }
     } else {
-        member_role.map(|r| r.0).unwrap_or_else(|| user.role.clone())
+        resolve_primary_workspace(db, user.id, default_workspace_id).await?
     };
 
     Ok(AuthContext {
@@ -174,6 +194,40 @@ pub async fn require_auth(
         workspace_id,
         effective_role,
     })
+}
+
+async fn resolve_primary_workspace(
+    db: &PgPool,
+    user_id: Uuid,
+    default_workspace_id: Uuid,
+) -> Result<(Uuid, String), ApiError> {
+    let primary: Option<(Uuid, String, bool)> = sqlx::query_as(
+        r#"
+        SELECT wm.workspace_id, wm.role, w.suspended
+        FROM workspace_members wm
+        JOIN workspaces w ON w.id = wm.workspace_id
+        WHERE wm.user_id = $1
+        ORDER BY CASE WHEN wm.role = 'owner' THEN 0 ELSE 1 END, w.created_at ASC
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    if let Some((ws_id, role, ws_suspended)) = primary {
+        if ws_suspended {
+            return Err(ApiError::with_code(
+                StatusCode::FORBIDDEN,
+                "ACCOUNT_SUSPENDED",
+                "This workspace has been suspended.",
+            ));
+        }
+        return Ok((ws_id, role));
+    }
+
+    Ok((default_workspace_id, "viewer".to_string()))
 }
 
 async fn create_session(db: &PgPool, user_id: Uuid) -> Result<String, ApiError> {
@@ -204,7 +258,7 @@ pub async fn login(
     let user = sqlx::query_as::<_, UserAuthRow>(
         r#"
         SELECT
-            id, email, name, password_hash, role,
+            id, email, name, password_hash, role, is_platform_admin, suspended,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM users
         WHERE LOWER(email) = $1
@@ -215,6 +269,14 @@ pub async fn login(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Invalid email or password"))?;
+
+    if user.suspended {
+        return Err(ApiError::with_code(
+            StatusCode::FORBIDDEN,
+            "ACCOUNT_SUSPENDED",
+            "This account has been suspended.",
+        ));
+    }
 
     if !verify_password(&req.password, &user.password_hash) {
         return Err(ApiError::new(
@@ -229,6 +291,8 @@ pub async fn login(
         email: user.email,
         name: user.name,
         role: user.role,
+        is_platform_admin: user.is_platform_admin,
+        suspended: user.suspended,
         created_at: user.created_at,
     };
 
@@ -239,6 +303,7 @@ pub async fn login(
     ))
 }
 
+/// Public free signup: creates isolated user, personal workspace, and Free subscription.
 pub async fn register(
     State(state): State<AppState>,
     Json(req): Json<RegisterRequest>,
@@ -269,10 +334,10 @@ pub async fn register(
     let hash = hash_password(&req.password);
     let user = sqlx::query_as::<_, UserRow>(
         r#"
-        INSERT INTO users (id, email, name, password_hash, role)
-        VALUES ($1, $2, $3, $4, 'editor')
+        INSERT INTO users (id, email, name, password_hash, role, is_platform_admin, suspended)
+        VALUES ($1, $2, $3, $4, 'owner', FALSE, FALSE)
         RETURNING
-            id, email, name, role,
+            id, email, name, role, is_platform_admin, suspended,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )
@@ -284,11 +349,41 @@ pub async fn register(
     .await
     .map_err(ApiError::internal)?;
 
+    // Auto-create isolated personal workspace + Free subscription
+    let personal_ws_id = Uuid::new_v4();
+    let slug = format!("ws-{}", &personal_ws_id.simple().to_string()[..8]);
+    let ws_name = format!("{name}'s Workspace");
+
     sqlx::query(
-        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'editor') ON CONFLICT DO NOTHING",
+        r#"
+        INSERT INTO workspaces (id, name, slug, settings, suspended)
+        VALUES ($1, $2, $3, '{"timezone":"UTC"}'::jsonb, FALSE)
+        "#,
     )
-    .bind(state.default_workspace_id)
+    .bind(personal_ws_id)
+    .bind(&ws_name)
+    .bind(slug)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    sqlx::query(
+        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(personal_ws_id)
     .bind(user_id)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO subscriptions (id, workspace_id, plan_id, billing_cycle, status)
+        VALUES ($1, $2, 'free', 'monthly', 'active')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(personal_ws_id)
     .execute(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -297,7 +392,11 @@ pub async fn register(
     Ok((
         StatusCode::CREATED,
         [(header::SET_COOKIE, session_cookie_header(&token))],
-        Json(json!({ "token": token, "user": user })),
+        Json(json!({
+            "token": token,
+            "user": user,
+            "workspace_id": personal_ws_id,
+        })),
     ))
 }
 
@@ -331,21 +430,30 @@ pub async fn me(
     let workspaces = sqlx::query_as::<_, WorkspaceRow>(
         r#"
         SELECT
-            id, name, slug, settings,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM workspaces
-        ORDER BY created_at ASC
+            w.id, w.name, w.slug, w.settings, w.suspended,
+            to_char(w.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM workspaces w
+        JOIN workspace_members wm ON wm.workspace_id = w.id
+        WHERE wm.user_id = $1
+        ORDER BY w.created_at ASC
         "#,
     )
+    .bind(ctx.user.id)
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::internal)?;
+
+    let (plan, sub, _) = load_workspace_plan_and_sub(&state.db, ctx.workspace_id).await?;
+    let usage = load_usage_snapshot(&state.db, ctx.workspace_id).await?;
 
     Ok(Json(json!({
         "user": ctx.user,
         "workspace_id": ctx.workspace_id,
         "effective_role": ctx.effective_role,
         "workspaces": workspaces,
+        "plan": plan,
+        "subscription": sub,
+        "usage": usage,
     })))
 }
 
@@ -353,16 +461,19 @@ pub async fn list_users(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<UserRow>>, ApiError> {
-    let _ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
     let rows = sqlx::query_as::<_, UserRow>(
         r#"
         SELECT
-            id, email, name, role,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM users
-        ORDER BY created_at ASC
+            u.id, u.email, u.name, wm.role AS role, u.is_platform_admin, u.suspended,
+            to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM workspace_members wm
+        JOIN users u ON u.id = wm.user_id
+        WHERE wm.workspace_id = $1
+        ORDER BY u.created_at ASC
         "#,
     )
+    .bind(ctx.workspace_id)
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -378,15 +489,26 @@ pub async fn create_user(
     if !ctx.is_admin() {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Only owners/admins can create users",
+            "Only workspace owners/admins can invite team members",
         ));
     }
+
+    let plan = enforce_team_invite_entitlement(&state.db, ctx.workspace_id).await?;
 
     let role = req.role.trim().to_lowercase();
     if !matches!(role.as_str(), "owner" | "admin" | "editor" | "viewer") {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "Role must be owner, admin, editor, or viewer",
+        ));
+    }
+    if role == "viewer" && !plan_has_feature(&plan, "advanced_permissions") {
+        // Still allow editor/admin; viewer/custom RBAC can be gated if needed, or allowed on Business+
+        return Err(ApiError::with_extra(
+            StatusCode::PAYMENT_REQUIRED,
+            "PLAN_FEATURE_REQUIRED",
+            "Granular Viewer permissions require Business or Enterprise plan.",
+            json!({ "required_feature": "advanced_permissions", "plan_id": plan.id }),
         ));
     }
 
@@ -399,31 +521,53 @@ pub async fn create_user(
         ));
     }
 
-    let id = Uuid::new_v4();
-    let hash = hash_password(&req.password);
-    let user = sqlx::query_as::<_, UserRow>(
+    // If user already exists, attach them to this workspace; otherwise create user
+    let existing_user: Option<UserRow> = sqlx::query_as(
         r#"
-        INSERT INTO users (id, email, name, password_hash, role)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING
-            id, email, name, role,
+        SELECT
+            id, email, name, role, is_platform_admin, suspended,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM users WHERE LOWER(email) = $1
         "#,
     )
-    .bind(id)
     .bind(&email)
-    .bind(name)
-    .bind(hash)
-    .bind(&role)
-    .fetch_one(&state.db)
+    .fetch_optional(&state.db)
     .await
-    .map_err(|e| ApiError::new(StatusCode::CONFLICT, format!("Could not create user: {e}")))?;
+    .map_err(ApiError::internal)?;
+
+    let user = if let Some(u) = existing_user {
+        u
+    } else {
+        let id = Uuid::new_v4();
+        let hash = hash_password(&req.password);
+        sqlx::query_as::<_, UserRow>(
+            r#"
+            INSERT INTO users (id, email, name, password_hash, role, is_platform_admin, suspended)
+            VALUES ($1, $2, $3, $4, $5, FALSE, FALSE)
+            RETURNING
+                id, email, name, role, is_platform_admin, suspended,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+            "#,
+        )
+        .bind(id)
+        .bind(&email)
+        .bind(name)
+        .bind(hash)
+        .bind(&role)
+        .fetch_one(&state.db)
+        .await
+        .map_err(ApiError::internal)?
+    };
 
     sqlx::query(
-        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        r#"
+        INSERT INTO workspace_members (workspace_id, user_id, role)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
+        "#,
     )
     .bind(ctx.workspace_id)
-    .bind(id)
+    .bind(user.id)
     .bind(&role)
     .execute(&state.db)
     .await
@@ -442,7 +586,7 @@ pub async fn update_user_role(
     if !ctx.is_admin() {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Only owners/admins can update roles",
+            "Only workspace owners/admins can update roles",
         ));
     }
 
@@ -451,22 +595,7 @@ pub async fn update_user_role(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Invalid role"));
     }
 
-    let updated = sqlx::query_as::<_, UserRow>(
-        r#"
-        UPDATE users SET role = $2 WHERE id = $1
-        RETURNING
-            id, email, name, role,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        "#,
-    )
-    .bind(id)
-    .bind(&role)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User not found"))?;
-
-    sqlx::query(
+    let res = sqlx::query(
         "UPDATE workspace_members SET role = $3 WHERE workspace_id = $1 AND user_id = $2",
     )
     .bind(ctx.workspace_id)
@@ -476,7 +605,27 @@ pub async fn update_user_role(
     .await
     .map_err(ApiError::internal)?;
 
-    Ok(Json(updated))
+    if res.rows_affected() == 0 {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Team member not found"));
+    }
+
+    let user = sqlx::query_as::<_, UserRow>(
+        r#"
+        SELECT
+            u.id, u.email, u.name, wm.role AS role, u.is_platform_admin, u.suspended,
+            to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM users u
+        JOIN workspace_members wm ON wm.user_id = u.id
+        WHERE u.id = $1 AND wm.workspace_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(user))
 }
 
 pub async fn delete_user(
@@ -488,22 +637,25 @@ pub async fn delete_user(
     if !ctx.is_admin() {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Only owners/admins can delete users",
+            "Only workspace owners/admins can remove members",
         ));
     }
     if ctx.user.id == id {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "Cannot delete currently signed-in user",
+            "Cannot remove currently signed-in user",
         ));
     }
-    let res = sqlx::query("DELETE FROM users WHERE id = $1")
-        .bind(id)
-        .execute(&state.db)
-        .await
-        .map_err(ApiError::internal)?;
+    let res = sqlx::query(
+        "DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(ctx.workspace_id)
+    .bind(id)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
     if res.rows_affected() == 0 {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "User not found"));
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Member not found"));
     }
     Ok(Json(json!({ "deleted": true })))
 }
@@ -512,16 +664,19 @@ pub async fn list_workspaces(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<WorkspaceRow>>, ApiError> {
-    let _ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
     let rows = sqlx::query_as::<_, WorkspaceRow>(
         r#"
         SELECT
-            id, name, slug, settings,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
-        FROM workspaces
-        ORDER BY created_at ASC
+            w.id, w.name, w.slug, w.settings, w.suspended,
+            to_char(w.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM workspaces w
+        JOIN workspace_members wm ON wm.workspace_id = w.id
+        WHERE wm.user_id = $1
+        ORDER BY w.created_at ASC
         "#,
     )
+    .bind(ctx.user.id)
     .fetch_all(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -534,9 +689,16 @@ pub async fn create_workspace(
     Json(req): Json<WorkspacePayload>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
-    if !ctx.can_write() {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Read-only role"));
+    let (plan, _, _) = load_workspace_plan_and_sub(&state.db, ctx.workspace_id).await?;
+    if !plan_has_feature(&plan, "team_collab") && !ctx.user.is_platform_admin {
+        return Err(ApiError::with_extra(
+            StatusCode::PAYMENT_REQUIRED,
+            "PLAN_FEATURE_REQUIRED",
+            "Additional workspaces require Business or Enterprise plan.",
+            json!({ "required_feature": "team_collab", "plan_id": plan.id }),
+        ));
     }
+
     let name = req.name.trim();
     if name.is_empty() {
         return Err(ApiError::new(
@@ -559,10 +721,10 @@ pub async fn create_workspace(
 
     let created = sqlx::query_as::<_, WorkspaceRow>(
         r#"
-        INSERT INTO workspaces (id, name, slug, settings)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO workspaces (id, name, slug, settings, suspended)
+        VALUES ($1, $2, $3, $4, FALSE)
         RETURNING
-            id, name, slug, settings,
+            id, name, slug, settings, suspended,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )
@@ -575,10 +737,19 @@ pub async fn create_workspace(
     .map_err(ApiError::internal)?;
 
     sqlx::query(
-        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING",
+        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
     )
     .bind(ws_id)
     .bind(ctx.user.id)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    sqlx::query(
+        "INSERT INTO subscriptions (id, workspace_id, plan_id, billing_cycle, status) VALUES ($1, $2, 'free', 'monthly', 'active')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(ws_id)
     .execute(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -593,10 +764,10 @@ pub async fn update_workspace(
     Json(req): Json<WorkspacePayload>,
 ) -> Result<Json<WorkspaceRow>, ApiError> {
     let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
-    if !ctx.is_admin() {
+    if !ctx.is_admin() || ctx.workspace_id != id {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Only owners/admins can update workspace settings",
+            "Only workspace owners/admins can update this workspace",
         ));
     }
     let name = req.name.trim();
@@ -611,7 +782,7 @@ pub async fn update_workspace(
         r#"
         UPDATE workspaces SET name = $2, settings = $3 WHERE id = $1
         RETURNING
-            id, name, slug, settings,
+            id, name, slug, settings, suspended,
             to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         "#,
     )
