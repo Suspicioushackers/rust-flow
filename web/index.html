@@ -3,31 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>rust-flow — Workflow Automation</title>
+  <title>rust-flow — Visual Workflow Automation</title>
   <style>
     :root {
-      --bg: #f5f4ef;
+      --bg: #f4f2ec;
       --surface: #ffffff;
-      --surface-muted: #ebe9e1;
-      --ink: #121211;
-      --ink-muted: #57554e;
-      --border: #121211;
-      --border-soft: #cfccc2;
+      --surface-2: #eae7de;
+      --ink: #141413;
+      --ink-muted: #5c5a52;
+      --border: #141413;
+      --border-soft: #d1cdc2;
       --accent: #d9381e;
-      --accent-ink: #ffffff;
-      --ok: #166534;
+      --accent-hover: #b82c15;
+      --ok: #15803d;
       --ok-bg: #dcfce7;
-      --warn: #9a3412;
-      --warn-bg: #ffedd5;
-      --err: #991b1b;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --err: #b91c1c;
       --err-bg: #fee2e2;
       --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
     html, body {
       margin: 0;
@@ -36,8 +34,9 @@
       background: var(--bg);
       color: var(--ink);
       font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.45;
+      font-size: 13px;
+      line-height: 1.4;
+      overflow: hidden;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -47,43 +46,41 @@
       color: var(--ink);
     }
 
-    /* Layout Shell */
     .app {
       display: grid;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: 52px 1fr;
       height: 100vh;
-      overflow: hidden;
     }
 
-    /* Top Header */
+    /* Top Bar */
     .topbar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 10px 16px;
+      gap: 10px;
+      padding: 0 14px;
       background: var(--surface);
       border-bottom: 2px solid var(--border);
+      z-index: 20;
     }
 
     .topbar-left, .topbar-right {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
+      min-width: 0;
     }
 
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       font-family: var(--mono);
-      font-weight: 700;
-      font-size: 14px;
-      letter-spacing: -0.02em;
+      font-weight: 800;
+      font-size: 13px;
       padding-right: 10px;
       border-right: 1.5px solid var(--border-soft);
+      white-space: nowrap;
     }
 
     .brand-mark {
@@ -91,15 +88,15 @@
       place-items: center;
       width: 22px;
       height: 22px;
-      background: var(--ink);
-      color: var(--surface);
-      font-size: 12px;
-      font-weight: 800;
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      border: 1.5px solid var(--border);
     }
 
     .field-control {
-      height: 34px;
-      padding: 0 10px;
+      height: 32px;
+      padding: 0 9px;
       background: var(--surface);
       border: 1.5px solid var(--border);
       border-radius: 2px;
@@ -107,33 +104,32 @@
     }
 
     .field-control:focus {
-      background: #fffdf7;
       box-shadow: 2px 2px 0 var(--border);
     }
 
     .workflow-name-input {
-      min-width: 200px;
-      font-weight: 600;
+      width: 190px;
+      font-weight: 700;
     }
 
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      height: 34px;
-      padding: 0 12px;
+      gap: 5px;
+      height: 32px;
+      padding: 0 11px;
       background: var(--surface);
       border: 1.5px solid var(--border);
       border-radius: 2px;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
-      transition: transform 0.08s ease, box-shadow 0.08s ease, background 0.1s ease;
+      transition: transform 0.07s ease, box-shadow 0.07s ease, background 0.1s ease;
     }
 
     .btn:hover:not(:disabled) {
-      background: var(--surface-muted);
+      background: var(--surface-2);
       transform: translate(-1px, -1px);
       box-shadow: 2px 2px 0 var(--border);
     }
@@ -154,16 +150,16 @@
     }
 
     .btn-primary:hover:not(:disabled) {
-      background: #2b2b29;
+      background: #2b2b28;
     }
 
     .btn-accent {
       background: var(--accent);
-      color: var(--accent-ink);
+      color: #fff;
     }
 
     .btn-accent:hover:not(:disabled) {
-      background: #bf2f17;
+      background: var(--accent-hover);
     }
 
     .btn-danger {
@@ -177,36 +173,15 @@
     }
 
     .btn-sm {
-      height: 28px;
+      height: 26px;
       padding: 0 8px;
-      font-size: 12px;
-    }
-
-    .webhook-bar {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 34px;
-      padding: 0 4px 0 10px;
-      background: var(--surface-muted);
-      border: 1.5px solid var(--border);
-      border-radius: 2px;
-      font-family: var(--mono);
-      font-size: 12px;
-    }
-
-    .webhook-url {
-      max-width: 280px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--ink);
+      font-size: 11.5px;
     }
 
     .dirty-pill {
       display: none;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 700;
       padding: 2px 6px;
       background: var(--warn-bg);
@@ -214,390 +189,511 @@
       border: 1px solid var(--warn);
     }
 
-    .dirty-pill.visible {
-      display: inline-block;
+    .dirty-pill.visible { display: inline-block; }
+
+    .webhook-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 4px 0 9px;
+      background: var(--surface-2);
+      border: 1.5px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11.5px;
     }
 
-    /* Main Split Workspace */
-    .workspace {
+    .webhook-url {
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Main 3-Column Workbench */
+    .workbench {
       display: grid;
-      grid-template-columns: minmax(340px, 1fr) 440px;
+      grid-template-columns: 215px 1fr 350px;
       height: 100%;
       overflow: hidden;
     }
 
-    /* Left Canvas */
-    .canvas-pane {
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-      border-right: 2px solid var(--border);
-      background-color: var(--bg);
-      background-image: radial-gradient(#c8c4b8 1px, transparent 1px);
-      background-size: 22px 22px;
+    .workbench.drawer-collapsed {
+      grid-template-columns: 215px 1fr 36px;
     }
 
-    .palette-bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 16px;
+    /* Left Node Palette */
+    .palette-rail {
       background: var(--surface);
-      border-bottom: 1.5px solid var(--border);
-    }
-
-    .palette-label {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--ink-muted);
-      margin-right: 4px;
-    }
-
-    .canvas-scroll {
-      flex: 1;
-      overflow-y: auto;
-      padding: 24px 20px 60px;
-    }
-
-    .pipeline {
-      max-width: 640px;
-      margin: 0 auto;
+      border-right: 2px solid var(--border);
       display: flex;
       flex-direction: column;
-      align-items: stretch;
+      overflow-y: auto;
+      padding: 12px;
+      gap: 14px;
+      z-index: 10;
     }
 
-    .trigger-card {
-      background: var(--ink);
-      color: var(--surface);
-      border: 2px solid var(--border);
-      padding: 12px 14px;
-      box-shadow: 3px 3px 0 rgba(18, 18, 17, 0.25);
-    }
-
-    .trigger-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    .palette-group-title {
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
+      font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      opacity: 0.85;
-    }
-
-    .trigger-title {
-      font-weight: 700;
-      font-size: 14px;
-      margin-top: 4px;
-      font-family: var(--mono);
-    }
-
-    .connector {
-      display: flex;
-      justify-content: center;
-      padding: 4px 0;
-    }
-
-    .connector-line {
-      width: 2px;
-      height: 22px;
-      background: var(--border);
-      position: relative;
-    }
-
-    .connector-line::after {
-      content: "";
-      position: absolute;
-      bottom: -2px;
-      left: -4px;
-      border-left: 5px solid transparent;
-      border-right: 5px solid transparent;
-      border-top: 6px solid var(--border);
-    }
-
-    .node-card {
-      background: var(--surface);
-      border: 1.5px solid var(--border);
-      padding: 12px 14px;
-      cursor: pointer;
-      box-shadow: 3px 3px 0 var(--border);
-      transition: transform 0.08s ease, box-shadow 0.08s ease;
-    }
-
-    .node-card:hover {
-      transform: translate(-1px, -1px);
-      box-shadow: 4px 4px 0 var(--border);
-    }
-
-    .node-card.selected {
-      border-width: 2px;
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
-    }
-
-    .node-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    .node-title-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .step-num {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 5px;
-      background: var(--surface-muted);
-      border: 1px solid var(--border);
-    }
-
-    .type-badge {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 6px;
-      border: 1px solid var(--border);
-      text-transform: uppercase;
-    }
-
-    .type-http_request { background: #e0f2fe; }
-    .type-set_json { background: #fef3c7; }
-    .type-if_condition { background: #f3e8ff; }
-    .type-webhook_forward { background: #dcfce7; }
-    .type-log { background: #f3f4f6; }
-
-    .node-name {
-      font-weight: 700;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .node-actions {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-
-    .node-preview {
-      margin-top: 8px;
-      font-family: var(--mono);
-      font-size: 12px;
       color: var(--ink-muted);
-      background: var(--bg);
-      padding: 6px 8px;
-      border: 1px solid var(--border-soft);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      margin-bottom: 6px;
     }
 
-    .empty-canvas {
-      text-align: center;
-      padding: 36px 20px;
-      background: var(--surface);
-      border: 1.5px dashed var(--border);
-      color: var(--ink-muted);
-    }
-
-    /* Right Sidebar */
-    .sidebar {
+    .palette-list {
       display: flex;
       flex-direction: column;
-      background: var(--surface);
-      overflow: hidden;
+      gap: 6px;
     }
 
-    .tabs {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      border-bottom: 2px solid var(--border);
-    }
-
-    .tab-btn {
-      height: 40px;
-      border: none;
-      background: var(--surface-muted);
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      cursor: pointer;
-      border-right: 1.5px solid var(--border);
-    }
-
-    .tab-btn:last-child {
-      border-right: none;
-    }
-
-    .tab-btn.active {
-      background: var(--surface);
-      color: var(--ink);
-      box-shadow: inset 0 -3px 0 var(--accent);
-    }
-
-    .sidebar-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 16px;
-    }
-
-    .tab-panel {
-      display: none;
-    }
-
-    .tab-panel.active {
-      display: block;
-    }
-
-    .form-group {
-      margin-bottom: 14px;
-    }
-
-    .form-label {
+    .palette-item {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      margin-bottom: 5px;
-    }
-
-    .form-hint {
-      font-family: var(--sans);
-      font-weight: 400;
-      text-transform: none;
-      letter-spacing: 0;
-      color: var(--ink-muted);
-      font-size: 11px;
-    }
-
-    .input-full, .textarea-full, .select-full {
-      width: 100%;
-      padding: 8px 10px;
+      gap: 8px;
+      padding: 8px 9px;
       background: var(--surface);
       border: 1.5px solid var(--border);
-      border-radius: 2px;
-      outline: none;
+      cursor: grab;
+      text-align: left;
+      transition: transform 0.07s ease, box-shadow 0.07s ease;
     }
 
-    .input-full, .select-full {
-      height: 36px;
-    }
-
-    .textarea-full {
-      min-height: 92px;
-      font-family: var(--mono);
-      font-size: 12px;
-      resize: vertical;
-      line-height: 1.45;
-    }
-
-    .input-full:focus, .textarea-full:focus, .select-full:focus {
+    .palette-item:hover {
+      background: var(--bg);
+      transform: translate(-1px, -1px);
       box-shadow: 2px 2px 0 var(--border);
     }
 
-    .section-title {
+    .palette-item:active { cursor: grabbing; }
+
+    .node-glyph {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      border: 1.5px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .glyph-webhook_trigger { background: #141413; color: #ffffff; }
+    .glyph-http_request { background: #dbeafe; }
+    .glyph-set_json { background: #fef3c7; }
+    .glyph-if_condition { background: #f3e8ff; }
+    .glyph-switch { background: #fce7f3; }
+    .glyph-delay { background: #e0e7ff; }
+    .glyph-webhook_forward { background: #dcfce7; }
+    .glyph-log { background: #e5e7eb; }
+
+    .palette-item-meta {
+      min-width: 0;
+    }
+
+    .palette-item-name {
+      font-weight: 700;
+      font-size: 12.5px;
+    }
+
+    .palette-item-desc {
+      font-size: 11px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .palette-tip {
+      margin-top: auto;
+      padding: 9px;
+      background: var(--bg);
+      border: 1px dashed var(--border);
+      font-size: 11px;
+      color: var(--ink-muted);
+      line-height: 1.45;
+    }
+
+    /* Center 2D Infinite Canvas */
+    .canvas-viewport {
+      position: relative;
+      overflow: hidden;
+      background-color: var(--bg);
+      background-image: radial-gradient(#bfbbb0 1.25px, transparent 1.25px);
+      background-size: 24px 24px;
+      cursor: grab;
+      user-select: none;
+    }
+
+    .canvas-viewport.panning { cursor: grabbing; }
+
+    .canvas-stage {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      transform-origin: 0 0;
+    }
+
+    .wires-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      overflow: visible;
+      pointer-events: none;
+    }
+
+    .wire-hit {
+      fill: none;
+      stroke: transparent;
+      stroke-width: 16px;
+      cursor: pointer;
+      pointer-events: stroke;
+    }
+
+    .wire-path {
+      fill: none;
+      stroke: #44423c;
+      stroke-width: 2.25px;
+      pointer-events: none;
+    }
+
+    .wire-path.active-run {
+      stroke: var(--ok);
+      stroke-width: 2.8px;
+    }
+
+    .wire-path.selected {
+      stroke: var(--accent);
+      stroke-width: 3px;
+    }
+
+    .wire-path.preview {
+      stroke: var(--accent);
+      stroke-dasharray: 6 4;
+      stroke-width: 2.25px;
+    }
+
+    .wire-label-bg {
+      fill: var(--surface);
+      stroke: var(--border);
+      stroke-width: 1.25px;
+    }
+
+    .wire-label-text {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      fill: var(--ink);
+      text-anchor: middle;
+      dominant-baseline: central;
+      pointer-events: none;
+    }
+
+    .wire-delete-btn {
+      cursor: pointer;
+      pointer-events: all;
+    }
+
+    /* Graph Nodes */
+    .graph-node {
+      position: absolute;
+      width: 224px;
+      background: var(--surface);
+      border: 2px solid var(--border);
+      box-shadow: 3px 3px 0 var(--border);
+      cursor: move;
+      z-index: 2;
+      transition: box-shadow 0.08s ease;
+    }
+
+    .graph-node.selected {
+      outline: 2.5px solid var(--accent);
+      outline-offset: 2px;
+      z-index: 4;
+    }
+
+    .graph-node.run-ok {
+      border-color: var(--ok);
+      box-shadow: 3px 3px 0 var(--ok);
+    }
+
+    .graph-node.run-stopped {
+      border-color: var(--warn);
+      box-shadow: 3px 3px 0 var(--warn);
+    }
+
+    .graph-node.run-error {
+      border-color: var(--err);
+      box-shadow: 3px 3px 0 var(--err);
+    }
+
+    .graph-node-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 7px 8px;
+      border-bottom: 1.5px solid var(--border-soft);
+      background: #faf9f5;
+    }
+
+    .graph-node-head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .graph-node-title {
+      font-weight: 700;
+      font-size: 12.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .graph-node-tools {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      opacity: 0;
+      transition: opacity 0.1s ease;
+    }
+
+    .graph-node:hover .graph-node-tools,
+    .graph-node.selected .graph-node-tools {
+      opacity: 1;
+    }
+
+    .node-mini-btn {
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      display: inline-grid;
+      place-items: center;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .node-mini-btn:hover { background: var(--surface-2); }
+    .node-mini-btn.del { color: var(--err); border-color: var(--err); }
+
+    .graph-node-body {
+      padding: 8px 10px;
+      min-height: 44px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .graph-node-sub {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .graph-node-run-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border: 1px solid currentColor;
+    }
+
+    .badge-ok { color: var(--ok); background: var(--ok-bg); }
+    .badge-stopped { color: var(--warn); background: var(--warn-bg); }
+    .badge-error { color: var(--err); background: var(--err-bg); }
+
+    /* Ports */
+    .port-in {
+      position: absolute;
+      left: -8px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 50%;
+      cursor: crosshair;
+      z-index: 5;
+    }
+
+    .port-in:hover {
+      background: var(--accent);
+      transform: translateY(-50%) scale(1.2);
+    }
+
+    .ports-out-col {
+      position: absolute;
+      right: -8px;
+      top: 0;
+      bottom: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-evenly;
+      align-items: flex-end;
+      pointer-events: none;
+    }
+
+    .port-out-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      pointer-events: all;
+    }
+
+    .port-tag {
+      position: absolute;
+      right: 17px;
+      font-family: var(--mono);
+      font-size: 9.5px;
+      font-weight: 800;
+      padding: 1px 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+
+    .port-tag.true { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
+    .port-tag.false { color: var(--err); border-color: var(--err); background: var(--err-bg); }
+
+    .port-out {
+      width: 14px;
+      height: 14px;
+      background: var(--ink);
+      border: 2px solid var(--surface);
+      outline: 1.5px solid var(--border);
+      border-radius: 50%;
+      cursor: crosshair;
+    }
+
+    .port-out:hover {
+      background: var(--accent);
+      transform: scale(1.2);
+    }
+
+    /* Canvas HUD Controls */
+    .canvas-hud {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      padding: 4px;
+      box-shadow: 2px 2px 0 var(--border);
+      z-index: 15;
+    }
+
+    .zoom-readout {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 0 6px;
+      min-width: 46px;
+      text-align: center;
+    }
+
+    /* Right Execution & History Drawer */
+    .right-drawer {
+      background: var(--surface);
+      border-left: 2px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      z-index: 10;
+    }
+
+    .drawer-collapsed .right-drawer-body { display: none; }
+
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-bottom: 1.5px solid var(--border);
+      background: var(--surface-2);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .drawer-collapsed .drawer-header {
+      writing-mode: vertical-rl;
+      padding: 12px 6px;
+      height: 100%;
+      border-bottom: none;
+    }
+
+    .right-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      padding-bottom: 6px;
-      margin: 18px 0 10px;
-      border-bottom: 1.5px solid var(--border);
-    }
-
-    .section-title:first-child {
-      margin-top: 0;
-    }
-
-    .status-badge {
-      display: inline-block;
-      font-family: var(--mono);
       font-size: 11px;
-      font-weight: 700;
-      padding: 2px 6px;
-      border: 1px solid currentColor;
+      font-weight: 800;
       text-transform: uppercase;
+      padding-bottom: 5px;
+      border-bottom: 1.5px solid var(--border);
+      margin-bottom: 8px;
     }
 
-    .status-success, .status-ok {
-      color: var(--ok);
-      background: var(--ok-bg);
-    }
-
-    .status-stopped {
-      color: var(--warn);
-      background: var(--warn-bg);
-    }
-
-    .status-error {
-      color: var(--err);
-      background: var(--err-bg);
+    .textarea-code {
+      width: 100%;
+      min-height: 110px;
+      padding: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      border: 1.5px solid var(--border);
+      background: #faf9f5;
+      resize: vertical;
+      outline: none;
     }
 
     .code-box {
       background: #161615;
-      color: #f5f4ef;
+      color: #f4f2ec;
       font-family: var(--mono);
-      font-size: 12px;
-      padding: 10px 12px;
+      font-size: 11.5px;
+      padding: 9px 10px;
       border: 1.5px solid var(--border);
-      overflow-x: auto;
       white-space: pre-wrap;
       word-break: break-word;
-      margin: 8px 0 0;
-      max-height: 260px;
+      max-height: 220px;
       overflow-y: auto;
-    }
-
-    .step-trace {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      margin-top: 8px;
-    }
-
-    .step-trace-item {
-      border: 1px solid var(--border);
-      padding: 8px 10px;
-      background: var(--bg);
-    }
-
-    .step-trace-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-
-    .step-trace-detail {
-      font-size: 12px;
-      color: var(--ink-muted);
-      margin-top: 4px;
+      margin: 0;
     }
 
     .history-list {
@@ -609,27 +705,166 @@
     .history-item {
       width: 100%;
       text-align: left;
+      padding: 7px 9px;
       background: var(--surface);
       border: 1.5px solid var(--border);
-      padding: 8px 10px;
       cursor: pointer;
     }
 
-    .history-item:hover {
-      background: var(--bg);
-    }
+    .history-item:hover { background: var(--bg); }
+    .history-item.active { outline: 2px solid var(--accent); }
 
-    .history-item.active {
-      outline: 2px solid var(--accent);
-    }
-
-    .history-meta {
+    .history-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
       font-family: var(--mono);
       font-size: 11px;
+    }
+
+    .status-pill {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border: 1px solid currentColor;
+      text-transform: uppercase;
+    }
+
+    .status-success, .status-ok { color: var(--ok); background: var(--ok-bg); }
+    .status-stopped { color: var(--warn); background: var(--warn-bg); }
+    .status-error { color: var(--err); background: var(--err-bg); }
+
+    /* n8n-Style 3-Pane Node Editor Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(20, 20, 19, 0.55);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+    }
+
+    .modal-backdrop.open { display: flex; }
+
+    .node-modal {
+      width: min(1140px, 96vw);
+      height: min(680px, 88vh);
+      background: var(--surface);
+      border: 2px solid var(--border);
+      box-shadow: 6px 6px 0 var(--border);
+      display: grid;
+      grid-template-rows: 48px 1fr;
+      overflow: hidden;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      background: var(--surface-2);
+      border-bottom: 2px solid var(--border);
+    }
+
+    .modal-head-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .modal-panes {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr 1fr;
+      overflow: hidden;
+    }
+
+    .modal-pane {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border-right: 1.5px solid var(--border);
+    }
+
+    .modal-pane:last-child { border-right: none; }
+
+    .pane-title {
+      padding: 8px 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      background: var(--bg);
+      border-bottom: 1.5px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .pane-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+    }
+
+    .form-group { margin-bottom: 12px; }
+
+    .form-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .form-hint {
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 400;
+      text-transform: none;
+      color: var(--ink-muted);
+    }
+
+    .input-full, .select-full {
+      width: 100%;
+      height: 34px;
+      padding: 0 9px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      outline: none;
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+
+    .expr-chip {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    .expr-chip:hover {
+      background: var(--ink);
+      color: var(--surface);
+    }
+
+    .case-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 6px;
+      align-items: center;
     }
 
     .toast {
@@ -648,29 +883,13 @@
       display: none;
     }
 
-    .toast.show {
-      display: block;
-    }
+    .toast.show { display: block; }
+    .toast.error { background: var(--err); }
 
-    .toast.error {
-      background: var(--err);
-    }
-
-    @media (max-width: 920px) {
-      .app {
-        height: auto;
-        min-height: 100vh;
-        overflow: visible;
-      }
-      .workspace {
-        grid-template-columns: 1fr;
-        overflow: visible;
-      }
-      .canvas-pane {
-        border-right: none;
-        border-bottom: 2px solid var(--border);
-        min-height: 420px;
-      }
+    @media (max-width: 1024px) {
+      .workbench { grid-template-columns: 180px 1fr 290px; }
+      .modal-panes { grid-template-columns: 1fr; overflow-y: auto; }
+      .modal-pane { border-right: none; border-bottom: 1.5px solid var(--border); min-height: 220px; }
     }
   </style>
 </head>
@@ -682,72 +901,78 @@
           <span class="brand-mark">RF</span>
           <span>RUST-FLOW</span>
         </div>
-
-        <select id="workflowSelect" class="field-control" aria-label="Select workflow"></select>
+        <select id="workflowSelect" class="field-control" aria-label="Workflow list"></select>
         <button id="newWorkflowBtn" class="btn" type="button">+ New</button>
-
-        <input
-          id="workflowNameInput"
-          class="field-control workflow-name-input"
-          type="text"
-          placeholder="Workflow name"
-          aria-label="Workflow name"
-        />
+        <input id="workflowNameInput" class="field-control workflow-name-input" type="text" placeholder="Workflow name" />
         <span id="dirtyPill" class="dirty-pill">UNSAVED</span>
       </div>
 
       <div class="topbar-right">
-        <div class="webhook-bar" title="Webhook endpoint for this workflow">
+        <div class="webhook-bar" title="Webhook endpoint">
           <span>POST</span>
           <span id="webhookPathText" class="webhook-url">/webhook/unsaved</span>
           <button id="copyWebhookBtn" class="btn btn-sm" type="button">Copy</button>
         </div>
-        <button id="saveWorkflowBtn" class="btn btn-primary" type="button">Save Workflow</button>
+        <button id="saveWorkflowBtn" class="btn btn-primary" type="button">Save</button>
+        <button id="runWorkflowBtn" class="btn btn-accent" type="button">&#9654; Execute</button>
         <button id="deleteWorkflowBtn" class="btn btn-danger" type="button">Delete</button>
       </div>
     </header>
 
-    <main class="workspace">
-      <!-- Left: Visual Pipeline -->
-      <section class="canvas-pane" aria-label="Workflow canvas">
-        <div class="palette-bar">
-          <span class="palette-label">Add Node:</span>
-          <button class="btn btn-sm" type="button" data-add-node="http_request">+ HTTP Request</button>
-          <button class="btn btn-sm" type="button" data-add-node="set_json">+ Set JSON</button>
-          <button class="btn btn-sm" type="button" data-add-node="if_condition">+ If Condition</button>
-          <button class="btn btn-sm" type="button" data-add-node="webhook_forward">+ Webhook Forward</button>
-          <button class="btn btn-sm" type="button" data-add-node="log">+ Log</button>
+    <main id="workbench" class="workbench">
+      <!-- Left Node Palette -->
+      <aside class="palette-rail" aria-label="Node palette">
+        <div>
+          <div class="palette-group-title">Trigger</div>
+          <div class="palette-list" id="paletteTrigger"></div>
+        </div>
+        <div>
+          <div class="palette-group-title">Flow Control</div>
+          <div class="palette-list" id="paletteFlow"></div>
+        </div>
+        <div>
+          <div class="palette-group-title">Actions &amp; Data</div>
+          <div class="palette-list" id="paletteAction"></div>
+        </div>
+        <div class="palette-tip">
+          <strong>Canvas Tips</strong><br/>
+          &bull; Drag nodes to move<br/>
+          &bull; Drag from black dot &rarr; white dot to connect<br/>
+          &bull; Double-click node to open Input / Config / Output<br/>
+          &bull; Click a wire to select &amp; press Delete
+        </div>
+      </aside>
+
+      <!-- Center 2D Infinite Canvas -->
+      <section id="canvasViewport" class="canvas-viewport" aria-label="Workflow node graph">
+        <div id="canvasStage" class="canvas-stage">
+          <svg id="wiresSvg" class="wires-layer"></svg>
+          <div id="nodesLayer"></div>
         </div>
 
-        <div class="canvas-scroll">
-          <div class="pipeline" id="pipelineContainer"></div>
+        <div class="canvas-hud">
+          <button id="zoomOutBtn" class="btn btn-sm" type="button" title="Zoom out">-</button>
+          <span id="zoomReadout" class="zoom-readout">100%</span>
+          <button id="zoomInBtn" class="btn btn-sm" type="button" title="Zoom in">+</button>
+          <button id="fitViewBtn" class="btn btn-sm" type="button" title="Fit nodes in view">Fit</button>
+          <button id="autoLayoutBtn" class="btn btn-sm" type="button" title="Auto arrange nodes">Tidy</button>
         </div>
       </section>
 
-      <!-- Right: Inspector & Execution Viewer -->
-      <aside class="sidebar" aria-label="Inspector and test runner">
-        <div class="tabs">
-          <button class="tab-btn active" type="button" data-tab="inspector">Node Config</button>
-          <button class="tab-btn" type="button" data-tab="runner">Test &amp; Logs</button>
+      <!-- Right Test & Executions Drawer -->
+      <aside class="right-drawer" aria-label="Test trigger and execution history">
+        <div class="drawer-header">
+          <span id="drawerTitle">Test &amp; Executions</span>
+          <button id="toggleDrawerBtn" class="btn btn-sm" type="button" title="Toggle panel">&raquo;</button>
         </div>
 
-        <div class="sidebar-body">
-          <div id="tab-inspector" class="tab-panel active">
-            <div id="inspectorContent"></div>
-          </div>
-
-          <div id="tab-runner" class="tab-panel">
-            <div class="section-title">
-              <span>Test Trigger</span>
-              <button id="testTriggerBtn" class="btn btn-sm btn-accent" type="button">Test Trigger</button>
+        <div class="right-drawer-body">
+          <div>
+            <div class="section-head">
+              <span>Test Webhook Payload</span>
+              <button id="drawerRunBtn" class="btn btn-sm btn-accent" type="button">&#9654; Run</button>
             </div>
-
-            <div class="form-group">
-              <label class="form-label" for="testPayloadInput">
-                <span>Sample JSON Payload</span>
-                <span class="form-hint">Sent to POST /webhook/&lt;id&gt;</span>
-              </label>
-              <textarea id="testPayloadInput" class="textarea-full" spellcheck="false">{
+            <textarea id="testPayloadInput" class="textarea-code" spellcheck="false">{
   "user": {
     "id": 101,
     "name": "Ada Lovelace",
@@ -755,12 +980,13 @@
   },
   "event": "signup"
 }</textarea>
-            </div>
+          </div>
 
-            <div id="liveResultContainer"></div>
+          <div id="liveSummaryBox"></div>
 
-            <div class="section-title">
-              <span>Execution History (Last 20)</span>
+          <div>
+            <div class="section-head">
+              <span>Executions (Last 20)</span>
               <button id="refreshHistoryBtn" class="btn btn-sm" type="button">Refresh</button>
             </div>
             <div id="historyList" class="history-list"></div>
@@ -770,25 +996,169 @@
     </main>
   </div>
 
+  <!-- n8n-Style 3-Pane Node Editor Modal -->
+  <div id="nodeModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="node-modal">
+      <div class="modal-head">
+        <div class="modal-head-left">
+          <span id="modalGlyph" class="node-glyph">ND</span>
+          <strong id="modalTitle">Node</strong>
+          <span id="modalTypeTag" class="form-hint"></span>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button id="modalExecuteBtn" class="btn btn-sm btn-accent" type="button">&#9654; Execute Workflow</button>
+          <button id="modalCloseBtn" class="btn btn-sm" type="button">Done</button>
+        </div>
+      </div>
+
+      <div class="modal-panes">
+        <div class="modal-pane">
+          <div class="pane-title">
+            <span>Input</span>
+            <span class="form-hint">Click field to copy {{expr}}</span>
+          </div>
+          <div class="pane-body">
+            <div id="modalInputChips" class="chip-list"></div>
+            <pre id="modalInputJson" class="code-box">{}</pre>
+          </div>
+        </div>
+
+        <div class="modal-pane">
+          <div class="pane-title">
+            <span>Parameters</span>
+            <span id="modalNodeIdHint" class="form-hint"></span>
+          </div>
+          <div id="modalParamsBody" class="pane-body"></div>
+        </div>
+
+        <div class="modal-pane">
+          <div class="pane-title">
+            <span>Output</span>
+            <span id="modalOutputStatus"></span>
+          </div>
+          <div class="pane-body">
+            <div id="modalOutputDetail" class="form-hint" style="margin-bottom:8px;"></div>
+            <pre id="modalOutputJson" class="code-box">Run the workflow to inspect output.</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
     (() => {
+      const NODE_DEFS = {
+        webhook_trigger: {
+          group: "trigger",
+          glyph: "TRG",
+          label: "Webhook Trigger",
+          desc: "POST /webhook/<id>",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: false,
+          defaultConfig: () => ({}),
+        },
+        if_condition: {
+          group: "flow",
+          glyph: "IF",
+          label: "If Condition",
+          desc: "True / False branch",
+          outputs: [
+            { id: "true", label: "TRUE" },
+            { id: "false", label: "FALSE" },
+          ],
+          hasInput: true,
+          defaultConfig: () => ({ field: "user.plan", operator: "equals", value: "pro" }),
+        },
+        switch: {
+          group: "flow",
+          glyph: "SW",
+          label: "Switch",
+          desc: "Multi-case router",
+          outputs: null, // dynamic from config.cases
+          hasInput: true,
+          defaultConfig: () => ({
+            field: "event",
+            cases: [{ value: "signup" }, { value: "upgrade" }],
+          }),
+        },
+        delay: {
+          group: "flow",
+          glyph: "DLY",
+          label: "Delay",
+          desc: "Pause up to 10s",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: true,
+          defaultConfig: () => ({ ms: 500 }),
+        },
+        http_request: {
+          group: "action",
+          glyph: "HTTP",
+          label: "HTTP Request",
+          desc: "GET/POST/PUT/PATCH",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: true,
+          defaultConfig: () => ({
+            method: "GET",
+            url: "https://httpbin.org/anything?name={{user.name}}",
+            headers: {},
+            body: null,
+          }),
+        },
+        set_json: {
+          group: "action",
+          glyph: "SET",
+          label: "Set JSON",
+          desc: "Set or merge fields",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: true,
+          defaultConfig: () => ({
+            mode: "merge",
+            fields: { processed: true, greeting: "Hello {{user.name}}" },
+          }),
+        },
+        webhook_forward: {
+          group: "action",
+          glyph: "FWD",
+          label: "Webhook Forward",
+          desc: "POST payload to URL",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: true,
+          defaultConfig: () => ({ url: "https://httpbin.org/post", headers: {} }),
+        },
+        log: {
+          group: "action",
+          glyph: "LOG",
+          label: "Log",
+          desc: "Print to stdout",
+          outputs: [{ id: "main", label: "" }],
+          hasInput: true,
+          defaultConfig: () => ({ message: "Step log" }),
+        },
+      };
+
       const state = {
         workflows: [],
         activeId: null,
-        name: "Sample Pipeline",
+        name: "Starter Branching Flow",
         nodes: [],
+        connections: [],
         selectedNodeId: null,
+        selectedWireId: null,
+        modalNodeId: null,
         dirty: false,
         executions: [],
         selectedExecutionId: null,
-        lastLiveResult: null,
-        testing: false,
-        saving: false,
+        activeRun: null,
+        panX: 40,
+        panY: 40,
+        zoom: 1,
+        wireDraft: null,
       };
 
       const el = {
+        workbench: document.getElementById("workbench"),
         workflowSelect: document.getElementById("workflowSelect"),
         newWorkflowBtn: document.getElementById("newWorkflowBtn"),
         workflowNameInput: document.getElementById("workflowNameInput"),
@@ -796,14 +1166,36 @@
         webhookPathText: document.getElementById("webhookPathText"),
         copyWebhookBtn: document.getElementById("copyWebhookBtn"),
         saveWorkflowBtn: document.getElementById("saveWorkflowBtn"),
+        runWorkflowBtn: document.getElementById("runWorkflowBtn"),
         deleteWorkflowBtn: document.getElementById("deleteWorkflowBtn"),
-        pipelineContainer: document.getElementById("pipelineContainer"),
-        inspectorContent: document.getElementById("inspectorContent"),
-        testTriggerBtn: document.getElementById("testTriggerBtn"),
+        canvasViewport: document.getElementById("canvasViewport"),
+        canvasStage: document.getElementById("canvasStage"),
+        wiresSvg: document.getElementById("wiresSvg"),
+        nodesLayer: document.getElementById("nodesLayer"),
+        zoomOutBtn: document.getElementById("zoomOutBtn"),
+        zoomInBtn: document.getElementById("zoomInBtn"),
+        zoomReadout: document.getElementById("zoomReadout"),
+        fitViewBtn: document.getElementById("fitViewBtn"),
+        autoLayoutBtn: document.getElementById("autoLayoutBtn"),
+        toggleDrawerBtn: document.getElementById("toggleDrawerBtn"),
+        drawerRunBtn: document.getElementById("drawerRunBtn"),
         testPayloadInput: document.getElementById("testPayloadInput"),
-        liveResultContainer: document.getElementById("liveResultContainer"),
+        liveSummaryBox: document.getElementById("liveSummaryBox"),
         refreshHistoryBtn: document.getElementById("refreshHistoryBtn"),
         historyList: document.getElementById("historyList"),
+        nodeModalBackdrop: document.getElementById("nodeModalBackdrop"),
+        modalGlyph: document.getElementById("modalGlyph"),
+        modalTitle: document.getElementById("modalTitle"),
+        modalTypeTag: document.getElementById("modalTypeTag"),
+        modalNodeIdHint: document.getElementById("modalNodeIdHint"),
+        modalInputChips: document.getElementById("modalInputChips"),
+        modalInputJson: document.getElementById("modalInputJson"),
+        modalParamsBody: document.getElementById("modalParamsBody"),
+        modalOutputStatus: document.getElementById("modalOutputStatus"),
+        modalOutputDetail: document.getElementById("modalOutputDetail"),
+        modalOutputJson: document.getElementById("modalOutputJson"),
+        modalExecuteBtn: document.getElementById("modalExecuteBtn"),
+        modalCloseBtn: document.getElementById("modalCloseBtn"),
         toast: document.getElementById("toast"),
       };
 
@@ -813,9 +1205,7 @@
         el.toast.textContent = message;
         el.toast.className = isError ? "toast show error" : "toast show";
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-          el.toast.className = "toast";
-        }, 3000);
+        toastTimer = setTimeout(() => { el.toast.className = "toast"; }, 3000);
       }
 
       function escapeHtml(str) {
@@ -827,79 +1217,63 @@
           .replace(/'/g, "&#39;");
       }
 
-      function genNodeId() {
-        return "node-" + Math.random().toString(36).slice(2, 8);
+      function genId(prefix) {
+        return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
       }
 
-      function defaultNode(type) {
-        const id = genNodeId();
-        switch (type) {
-          case "http_request":
-            return {
-              id,
-              type,
-              name: "HTTP Request",
-              config: {
-                method: "GET",
-                url: "https://httpbin.org/anything?user={{user.name}}",
-                headers: {},
-                body: null,
-              },
-            };
-          case "set_json":
-            return {
-              id,
-              type,
-              name: "Set JSON Fields",
-              config: {
-                fields: {
-                  processed: true,
-                  greeting: "Hello {{user.name}}",
-                },
-              },
-            };
-          case "if_condition":
-            return {
-              id,
-              type,
-              name: "Check Condition",
-              config: {
-                field: "user.plan",
-                operator: "equals",
-                value: "pro",
-              },
-            };
-          case "webhook_forward":
-            return {
-              id,
-              type,
-              name: "Webhook Forward",
-              config: {
-                url: "https://httpbin.org/post",
-                headers: {},
-              },
-            };
-          case "log":
-          default:
-            return {
-              id,
-              type: "log",
-              name: "Log Payload",
-              config: {
-                message: "Pipeline output",
-              },
-            };
+      function getOutputsForNode(node) {
+        const def = NODE_DEFS[node.type];
+        if (!def) return [{ id: "main", label: "" }];
+        if (node.type === "switch") {
+          const cases = Array.isArray(node.config?.cases) ? node.config.cases : [];
+          const outs = cases.map((c, idx) => ({
+            id: `case_${idx}`,
+            label: String(c?.value ?? idx).slice(0, 8),
+          }));
+          outs.push({ id: "default", label: "DEF" });
+          return outs;
         }
+        return def.outputs;
+      }
+
+      function createNode(type, x, y) {
+        const def = NODE_DEFS[type] || NODE_DEFS.log;
+        return {
+          id: genId("node"),
+          type,
+          name: def.label,
+          x: Math.round(x),
+          y: Math.round(y),
+          config: def.defaultConfig(),
+        };
       }
 
       function createStarterDraft() {
-        const n1 = defaultNode("set_json");
-        const n2 = defaultNode("if_condition");
-        const n3 = defaultNode("log");
+        const t = { ...createNode("webhook_trigger", 60, 180), id: "trigger-1" };
+        const s = { ...createNode("set_json", 340, 180), id: "set-1", name: "Enrich User" };
+        const cond = { ...createNode("if_condition", 630, 180), id: "if-1", name: "Is Pro Plan?" };
+        const logTrue = {
+          ...createNode("log", 940, 90),
+          id: "log-vip",
+          name: "VIP Log",
+          config: { message: "VIP signup for {{user.name}}" },
+        };
+        const logFalse = {
+          ...createNode("log", 940, 270),
+          id: "log-std",
+          name: "Standard Log",
+          config: { message: "Standard signup for {{user.name}}" },
+        };
         return {
           id: null,
-          name: "Welcome Flow",
-          nodes: [n1, n2, n3],
+          name: "Starter Branching Flow",
+          nodes: [t, s, cond, logTrue, logFalse],
+          connections: [
+            { id: "e1", from: t.id, from_port: "main", to: s.id },
+            { id: "e2", from: s.id, from_port: "main", to: cond.id },
+            { id: "e3", from: cond.id, from_port: "true", to: logTrue.id },
+            { id: "e4", from: cond.id, from_port: "false", to: logFalse.id },
+          ],
         };
       }
 
@@ -908,22 +1282,11 @@
         el.dirtyPill.classList.toggle("visible", flag);
       }
 
-      function fullWebhookUrl(id) {
-        return id ? `${window.location.origin}/webhook/${id}` : "";
-      }
-
-      function switchTab(tabName) {
-        document.querySelectorAll(".tab-btn").forEach((btn) => {
-          btn.classList.toggle("active", btn.dataset.tab === tabName);
-        });
-        document.querySelectorAll(".tab-panel").forEach((panel) => {
-          panel.classList.toggle("active", panel.id === `tab-${tabName}`);
-        });
-      }
-
       function summarizeNode(node) {
         const cfg = node.config || {};
         switch (node.type) {
+          case "webhook_trigger":
+            return state.activeId ? `/webhook/${state.activeId.slice(0, 8)}...` : "POST /webhook/<id>";
           case "http_request":
             return `${cfg.method || "GET"} ${cfg.url || "(no url)"}`;
           case "set_json": {
@@ -931,37 +1294,96 @@
             return keys.length ? `Set: ${keys.join(", ")}` : "Set 0 fields";
           }
           case "if_condition":
-            return `If ${cfg.field || "?"} ${cfg.operator || "equals"} ${
-              cfg.operator === "exists" || cfg.operator === "not_exists"
-                ? ""
-                : JSON.stringify(cfg.value ?? "")
+            return `${cfg.field || "?"} ${cfg.operator || "equals"} ${
+              cfg.operator === "exists" || cfg.operator === "not_exists" ? "" : JSON.stringify(cfg.value ?? "")
             }`;
+          case "switch": {
+            const n = Array.isArray(cfg.cases) ? cfg.cases.length : 0;
+            return `Switch on ${cfg.field || "?"} (${n} cases)`;
+          }
+          case "delay":
+            return `Wait ${cfg.ms ?? 500} ms`;
           case "webhook_forward":
             return `POST ${cfg.url || "(no url)"}`;
           case "log":
-            return cfg.message ? `stdout: "${cfg.message}"` : "stdout: full JSON payload";
+            return cfg.message ? `log: "${cfg.message}"` : "log payload";
           default:
             return "";
         }
       }
 
+      function renderPalette() {
+        const groups = {
+          trigger: document.getElementById("paletteTrigger"),
+          flow: document.getElementById("paletteFlow"),
+          action: document.getElementById("paletteAction"),
+        };
+        Object.values(groups).forEach((g) => (g.innerHTML = ""));
+
+        Object.entries(NODE_DEFS).forEach(([type, def]) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "palette-item";
+          btn.draggable = true;
+          btn.innerHTML = `
+            <span class="node-glyph glyph-${escapeHtml(type)}">${escapeHtml(def.glyph)}</span>
+            <div class="palette-item-meta">
+              <div class="palette-item-name">${escapeHtml(def.label)}</div>
+              <div class="palette-item-desc">${escapeHtml(def.desc)}</div>
+            </div>
+          `;
+          btn.addEventListener("dragstart", (e) => {
+            e.dataTransfer.setData("text/rustflow-node", type);
+          });
+          btn.addEventListener("click", () => {
+            const rect = el.canvasViewport.getBoundingClientRect();
+            const cx = (rect.width / 2 - state.panX) / state.zoom - 112 + (Math.random() * 40 - 20);
+            const cy = (rect.height / 2 - state.panY) / state.zoom - 45 + (Math.random() * 40 - 20);
+            addNodeAt(type, cx, cy);
+          });
+          groups[def.group].appendChild(btn);
+        });
+      }
+
+      function addNodeAt(type, x, y) {
+        const node = createNode(type, x, y);
+        state.nodes.push(node);
+        state.selectedNodeId = node.id;
+        state.selectedWireId = null;
+        setDirty(true);
+        renderCanvas();
+      }
+
+      function updateCanvasTransform() {
+        el.canvasStage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+        const step = 24 * state.zoom;
+        el.canvasViewport.style.backgroundSize = `${step}px ${step}px`;
+        el.canvasViewport.style.backgroundPosition = `${state.panX}px ${state.panY}px`;
+        el.zoomReadout.textContent = `${Math.round(state.zoom * 100)}%`;
+      }
+
+      function stepMapFromActiveRun() {
+        const map = new Map();
+        if (state.activeRun && Array.isArray(state.activeRun.steps)) {
+          state.activeRun.steps.forEach((s) => map.set(s.node_id, s));
+        }
+        return map;
+      }
+
       function renderTopbar() {
         el.workflowSelect.innerHTML = "";
         if (!state.activeId) {
-          const draftOpt = document.createElement("option");
-          draftOpt.value = "";
-          draftOpt.textContent = `* ${state.name || "Unsaved Draft"}`;
-          draftOpt.selected = true;
-          el.workflowSelect.appendChild(draftOpt);
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = `* ${state.name || "Draft"}`;
+          opt.selected = true;
+          el.workflowSelect.appendChild(opt);
         }
-
         state.workflows.forEach((wf) => {
           const opt = document.createElement("option");
           opt.value = wf.id;
           opt.textContent = wf.name;
-          if (wf.id === state.activeId) {
-            opt.selected = true;
-          }
+          if (wf.id === state.activeId) opt.selected = true;
           el.workflowSelect.appendChild(opt);
         });
 
@@ -970,96 +1392,473 @@
         el.copyWebhookBtn.disabled = !state.activeId;
         el.webhookPathText.textContent = state.activeId
           ? `/webhook/${state.activeId}`
-          : "Save workflow to generate webhook URL";
+          : "Save to get /webhook/<id>";
       }
 
-      function renderPipeline() {
-        const container = el.pipelineContainer;
-        const webhookLabel = state.activeId ? `/webhook/${state.activeId}` : "/webhook/<save-first>";
+      function renderNodes() {
+        const stepsByNode = stepMapFromActiveRun();
+        el.nodesLayer.innerHTML = "";
 
-        let html = `
-          <div class="trigger-card">
-            <div class="trigger-header">
-              <span>Entry Trigger</span>
-              <span>POST</span>
+        state.nodes.forEach((node) => {
+          const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+          const step = stepsByNode.get(node.id);
+          const outs = getOutputsForNode(node);
+
+          const card = document.createElement("div");
+          card.className = "graph-node";
+          if (node.id === state.selectedNodeId) card.classList.add("selected");
+          if (step) card.classList.add(`run-${step.status}`);
+          card.style.left = `${node.x}px`;
+          card.style.top = `${node.y}px`;
+          card.dataset.nodeId = node.id;
+
+          const runBadgeHtml = step
+            ? `<div class="graph-node-run-badge badge-${escapeHtml(step.status)}">
+                 <span>${step.status === "ok" ? "&#10003; OK" : step.status === "stopped" ? "&#9208; STOP" : "&#10005; ERR"}${step.branch ? ` (${escapeHtml(step.branch)})` : ""}</span>
+                 <span>${step.duration_ms ?? 0}ms</span>
+               </div>`
+            : "";
+
+          const outsHtml = outs
+            .map(
+              (p) => `
+              <div class="port-out-wrap">
+                ${p.label ? `<span class="port-tag ${escapeHtml(p.id)}">${escapeHtml(p.label)}</span>` : ""}
+                <div class="port-out" data-port-out="${escapeHtml(node.id)}" data-port-name="${escapeHtml(p.id)}" title="Drag to connect"></div>
+              </div>`
+            )
+            .join("");
+
+          card.innerHTML = `
+            ${def.hasInput ? `<div class="port-in" data-port-in="${escapeHtml(node.id)}" title="Input"></div>` : ""}
+            <div class="ports-out-col">${outsHtml}</div>
+            <div class="graph-node-head">
+              <div class="graph-node-head-left">
+                <span class="node-glyph glyph-${escapeHtml(node.type)}">${escapeHtml(def.glyph)}</span>
+                <span class="graph-node-title">${escapeHtml(node.name || def.label)}</span>
+              </div>
+              <div class="graph-node-tools">
+                <button class="node-mini-btn" type="button" data-open-node="${escapeHtml(node.id)}" title="Configure">&#9998;</button>
+                <button class="node-mini-btn del" type="button" data-del-node="${escapeHtml(node.id)}" title="Delete">&times;</button>
+              </div>
             </div>
-            <div class="trigger-title">${escapeHtml(webhookLabel)}</div>
+            <div class="graph-node-body">
+              <div class="graph-node-sub">${escapeHtml(summarizeNode(node))}</div>
+              ${runBadgeHtml}
+            </div>
+          `;
+
+          // Dragging node
+          card.addEventListener("pointerdown", (e) => {
+            if (e.target.closest(".port-out") || e.target.closest(".port-in") || e.target.closest("button")) return;
+            e.stopPropagation();
+            state.selectedNodeId = node.id;
+            state.selectedWireId = null;
+            renderNodesSelection();
+            renderWires();
+
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const origX = node.x;
+            const origY = node.y;
+            let moved = false;
+
+            const onMove = (ev) => {
+              const dx = (ev.clientX - startX) / state.zoom;
+              const dy = (ev.clientY - startY) / state.zoom;
+              if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+              node.x = Math.round(origX + dx);
+              node.y = Math.round(origY + dy);
+              card.style.left = `${node.x}px`;
+              card.style.top = `${node.y}px`;
+              renderWires();
+            };
+
+            const onUp = () => {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              if (moved) setDirty(true);
+            };
+
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+          });
+
+          card.addEventListener("dblclick", (e) => {
+            if (e.target.closest("button") || e.target.closest(".port-out") || e.target.closest(".port-in")) return;
+            openNodeModal(node.id);
+          });
+
+          card.querySelector("[data-open-node]").addEventListener("click", (e) => {
+            e.stopPropagation();
+            openNodeModal(node.id);
+          });
+
+          card.querySelector("[data-del-node]").addEventListener("click", (e) => {
+            e.stopPropagation();
+            deleteNode(node.id);
+          });
+
+          // Output port wire creation
+          card.querySelectorAll("[data-port-out]").forEach((portEl) => {
+            portEl.addEventListener("pointerdown", (e) => {
+              e.stopPropagation();
+              const fromId = portEl.dataset.portOut;
+              const fromPort = portEl.dataset.portName || "main";
+              const startPt = getPortCenterInStage(portEl);
+              state.wireDraft = {
+                from: fromId,
+                from_port: fromPort,
+                x1: startPt.x,
+                y1: startPt.y,
+                x2: startPt.x,
+                y2: startPt.y,
+              };
+
+              const onMove = (ev) => {
+                const pt = clientToStage(ev.clientX, ev.clientY);
+                state.wireDraft.x2 = pt.x;
+                state.wireDraft.y2 = pt.y;
+                renderWires();
+              };
+
+              const onUp = (ev) => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                const targetEl = document.elementFromPoint(ev.clientX, ev.clientY);
+                const targetNodeCard = targetEl?.closest(".graph-node");
+                if (targetNodeCard) {
+                  const toId = targetNodeCard.dataset.nodeId;
+                  const targetNode = state.nodes.find((n) => n.id === toId);
+                  const targetDef = targetNode ? NODE_DEFS[targetNode.type] : null;
+                  if (targetDef && targetDef.hasInput && toId !== fromId) {
+                    const exists = state.connections.some(
+                      (c) => c.from === fromId && c.from_port === fromPort && c.to === toId
+                    );
+                    if (!exists) {
+                      state.connections.push({
+                        id: genId("edge"),
+                        from: fromId,
+                        from_port: fromPort,
+                        to: toId,
+                      });
+                      setDirty(true);
+                    }
+                  }
+                }
+                state.wireDraft = null;
+                renderWires();
+              };
+
+              window.addEventListener("pointermove", onMove);
+              window.addEventListener("pointerup", onUp);
+            });
+          });
+
+          el.nodesLayer.appendChild(card);
+        });
+      }
+
+      function renderNodesSelection() {
+        el.nodesLayer.querySelectorAll(".graph-node").forEach((card) => {
+          card.classList.toggle("selected", card.dataset.nodeId === state.selectedNodeId);
+        });
+      }
+
+      function clientToStage(clientX, clientY) {
+        const rect = el.canvasViewport.getBoundingClientRect();
+        return {
+          x: (clientX - rect.left - state.panX) / state.zoom,
+          y: (clientY - rect.top - state.panY) / state.zoom,
+        };
+      }
+
+      function getPortCenterInStage(portEl) {
+        const stageRect = el.canvasStage.getBoundingClientRect();
+        const portRect = portEl.getBoundingClientRect();
+        return {
+          x: (portRect.left + portRect.width / 2 - stageRect.left) / state.zoom,
+          y: (portRect.top + portRect.height / 2 - stageRect.top) / state.zoom,
+        };
+      }
+
+      function bezierPath(x1, y1, x2, y2) {
+        const dist = Math.max(55, Math.abs(x2 - x1) * 0.5);
+        return `M ${x1} ${y1} C ${x1 + dist} ${y1}, ${x2 - dist} ${y2}, ${x2} ${y2}`;
+      }
+
+      function renderWires() {
+        const stepsByNode = stepMapFromActiveRun();
+        const svg = el.wiresSvg;
+        svg.innerHTML = "";
+
+        state.connections.forEach((conn) => {
+          const outEl = el.nodesLayer.querySelector(
+            `[data-port-out="${CSS.escape(conn.from)}"][data-port-name="${CSS.escape(conn.from_port || "main")}"]`
+          );
+          const inEl = el.nodesLayer.querySelector(`[data-port-in="${CSS.escape(conn.to)}"]`);
+          if (!outEl || !inEl) return;
+
+          const p1 = getPortCenterInStage(outEl);
+          const p2 = getPortCenterInStage(inEl);
+          const d = bezierPath(p1.x, p1.y, p2.x, p2.y);
+
+          const fromStep = stepsByNode.get(conn.from);
+          const toStep = stepsByNode.get(conn.to);
+          const isActiveRun =
+            fromStep &&
+            toStep &&
+            (!fromStep.branch || fromStep.branch === (conn.from_port || "main"));
+
+          const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+
+          const vis = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          vis.setAttribute("d", d);
+          vis.setAttribute(
+            "class",
+            `wire-path ${conn.id === state.selectedWireId ? "selected" : ""} ${isActiveRun ? "active-run" : ""}`
+          );
+
+          const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          hit.setAttribute("d", d);
+          hit.setAttribute("class", "wire-hit");
+          hit.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.selectedWireId = conn.id;
+            state.selectedNodeId = null;
+            renderNodesSelection();
+            renderWires();
+          });
+
+          g.appendChild(vis);
+          g.appendChild(hit);
+
+          if (conn.id === state.selectedWireId) {
+            const mx = (p1.x + p2.x) / 2;
+            const my = (p1.y + p2.y) / 2;
+            const delG = document.createElementNS("http://www.w3.org/2000/svg", "g");
+            delG.setAttribute("class", "wire-delete-btn");
+            delG.addEventListener("click", (e) => {
+              e.stopPropagation();
+              deleteWire(conn.id);
+            });
+
+            const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+            rect.setAttribute("x", String(mx - 10));
+            rect.setAttribute("y", String(my - 10));
+            rect.setAttribute("width", "20");
+            rect.setAttribute("height", "20");
+            rect.setAttribute("class", "wire-label-bg");
+
+            const txt = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            txt.setAttribute("x", String(mx));
+            txt.setAttribute("y", String(my));
+            txt.setAttribute("class", "wire-label-text");
+            txt.textContent = "×";
+
+            delG.appendChild(rect);
+            delG.appendChild(txt);
+            g.appendChild(delG);
+          }
+
+          svg.appendChild(g);
+        });
+
+        if (state.wireDraft) {
+          const preview = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          preview.setAttribute(
+            "d",
+            bezierPath(state.wireDraft.x1, state.wireDraft.y1, state.wireDraft.x2, state.wireDraft.y2)
+          );
+          preview.setAttribute("class", "wire-path preview");
+          svg.appendChild(preview);
+        }
+      }
+
+      function renderCanvas() {
+        updateCanvasTransform();
+        renderNodes();
+        renderWires();
+      }
+
+      function deleteNode(nodeId) {
+        state.nodes = state.nodes.filter((n) => n.id !== nodeId);
+        state.connections = state.connections.filter((c) => c.from !== nodeId && c.to !== nodeId);
+        if (state.selectedNodeId === nodeId) state.selectedNodeId = null;
+        if (state.modalNodeId === nodeId) closeNodeModal();
+        setDirty(true);
+        renderCanvas();
+      }
+
+      function deleteWire(wireId) {
+        state.connections = state.connections.filter((c) => c.id !== wireId);
+        if (state.selectedWireId === wireId) state.selectedWireId = null;
+        setDirty(true);
+        renderWires();
+      }
+
+      function fitView() {
+        if (!state.nodes.length) {
+          state.panX = 40;
+          state.panY = 40;
+          state.zoom = 1;
+          renderCanvas();
+          return;
+        }
+        const rect = el.canvasViewport.getBoundingClientRect();
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        state.nodes.forEach((n) => {
+          minX = Math.min(minX, n.x);
+          minY = Math.min(minY, n.y);
+          maxX = Math.max(maxX, n.x + 230);
+          maxY = Math.max(maxY, n.y + 110);
+        });
+        const w = Math.max(100, maxX - minX);
+        const h = Math.max(100, maxY - minY);
+        const pad = 70;
+        const zx = (rect.width - pad * 2) / w;
+        const zy = (rect.height - pad * 2) / h;
+        state.zoom = Math.max(0.45, Math.min(1.15, Math.min(zx, zy)));
+        state.panX = (rect.width - w * state.zoom) / 2 - minX * state.zoom;
+        state.panY = (rect.height - h * state.zoom) / 2 - minY * state.zoom;
+        renderCanvas();
+      }
+
+      function autoLayout() {
+        if (!state.nodes.length) return;
+        const incoming = new Set(state.connections.map((c) => c.to));
+        const roots = state.nodes.filter((n) => n.type === "webhook_trigger" || !incoming.has(n.id));
+        const queue = (roots.length ? roots : [state.nodes[0]]).map((n) => ({ id: n.id, depth: 0 }));
+        const depthMap = new Map();
+
+        while (queue.length) {
+          const { id, depth } = queue.shift();
+          if (depthMap.has(id) && depthMap.get(id) >= depth) continue;
+          if (depth > 30) continue;
+          depthMap.set(id, depth);
+          state.connections
+            .filter((c) => c.from === id)
+            .forEach((c) => queue.push({ id: c.to, depth: depth + 1 }));
+        }
+
+        const layers = new Map();
+        state.nodes.forEach((n) => {
+          const d = depthMap.get(n.id) ?? 0;
+          if (!layers.has(d)) layers.set(d, []);
+          layers.get(d).push(n);
+        });
+
+        Array.from(layers.entries())
+          .sort((a, b) => a[0] - b[0])
+          .forEach(([depth, group]) => {
+            group.forEach((n, idx) => {
+              n.x = 60 + depth * 290;
+              n.y = 80 + idx * 150;
+            });
+          });
+
+        setDirty(true);
+        fitView();
+      }
+
+      function collectJsonPaths(obj, prefix = "", out = []) {
+        if (!obj || typeof obj !== "object") return out;
+        if (Array.isArray(obj)) {
+          if (obj.length > 0) collectJsonPaths(obj[0], prefix ? `${prefix}.0` : "0", out);
+          return out;
+        }
+        Object.keys(obj).slice(0, 12).forEach((k) => {
+          const p = prefix ? `${prefix}.${k}` : k;
+          out.push(p);
+          if (obj[k] && typeof obj[k] === "object" && out.length < 18) {
+            collectJsonPaths(obj[k], p, out);
+          }
+        });
+        return out;
+      }
+
+      function openNodeModal(nodeId) {
+        const node = state.nodes.find((n) => n.id === nodeId);
+        if (!node) return;
+        state.modalNodeId = nodeId;
+        state.selectedNodeId = nodeId;
+        renderNodesSelection();
+        renderNodeModal();
+        el.nodeModalBackdrop.classList.add("open");
+      }
+
+      function closeNodeModal() {
+        state.modalNodeId = null;
+        el.nodeModalBackdrop.classList.remove("open");
+      }
+
+      function renderNodeModal() {
+        const node = state.nodes.find((n) => n.id === state.modalNodeId);
+        if (!node) return;
+        const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+        const step = stepMapFromActiveRun().get(node.id);
+
+        el.modalGlyph.className = `node-glyph glyph-${node.type}`;
+        el.modalGlyph.textContent = def.glyph;
+        el.modalTitle.textContent = node.name || def.label;
+        el.modalTypeTag.textContent = node.type;
+        el.modalNodeIdHint.textContent = node.id;
+
+        // Left Pane: Input JSON
+        let inputSample = {};
+        try {
+          inputSample = JSON.parse(el.testPayloadInput.value || "{}");
+        } catch {
+          inputSample = {};
+        }
+        const inputData = step ? step.input : inputSample;
+        el.modalInputJson.textContent = JSON.stringify(inputData ?? {}, null, 2);
+        const paths = collectJsonPaths(inputData);
+        el.modalInputChips.innerHTML = paths
+          .map((p) => `<button class="expr-chip" type="button" data-copy-expr="{{${escapeHtml(p)}}}">{{${escapeHtml(p)}}}</button>`)
+          .join("");
+        el.modalInputChips.querySelectorAll("[data-copy-expr]").forEach((chip) => {
+          chip.addEventListener("click", async () => {
+            const expr = chip.dataset.copyExpr;
+            try {
+              await navigator.clipboard.writeText(expr);
+              showToast(`Copied ${expr}`);
+            } catch {
+              showToast(expr);
+            }
+          });
+        });
+
+        // Right Pane: Output JSON
+        if (step) {
+          el.modalOutputStatus.innerHTML = `<span class="status-pill status-${escapeHtml(step.status)}">${escapeHtml(step.status)} · ${step.duration_ms ?? 0}ms</span>`;
+          el.modalOutputDetail.textContent = step.detail || "";
+          el.modalOutputJson.textContent = JSON.stringify(step.output ?? {}, null, 2);
+        } else {
+          el.modalOutputStatus.innerHTML = "";
+          el.modalOutputDetail.textContent = "No execution captured for this node yet.";
+          el.modalOutputJson.textContent = "Click 'Execute Workflow' to inspect output.";
+        }
+
+        // Center Pane: Parameters
+        const cfg = node.config || {};
+        let html = `
+          <div class="form-group">
+            <label class="form-label" for="mNodeName">Node Name</label>
+            <input id="mNodeName" class="input-full" type="text" value="${escapeHtml(node.name || "")}" />
           </div>
         `;
 
-        if (!state.nodes.length) {
+        if (node.type === "webhook_trigger") {
+          const url = state.activeId ? `${window.location.origin}/webhook/${state.activeId}` : "Save workflow first to generate URL";
           html += `
-            <div class="connector"><div class="connector-line"></div></div>
-            <div class="empty-canvas">
-              <strong>No nodes yet.</strong><br/>
-              Add a node from the toolbar above to build your pipeline.
+            <div class="form-group">
+              <label class="form-label">Webhook Endpoint (POST)</label>
+              <input class="input-full" type="text" readonly value="${escapeHtml(url)}" />
             </div>
+            <p class="form-hint">Incoming JSON request body passes directly out of this trigger to connected nodes.</p>
           `;
-        } else {
-          state.nodes.forEach((node, idx) => {
-            const isSelected = node.id === state.selectedNodeId;
-            const stepLabel = String(idx + 1).padStart(2, "0");
-            html += `
-              <div class="connector"><div class="connector-line"></div></div>
-              <div class="node-card ${isSelected ? "selected" : ""}" data-node-id="${escapeHtml(node.id)}">
-                <div class="node-top">
-                  <div class="node-title-group">
-                    <span class="step-num">${stepLabel}</span>
-                    <span class="type-badge type-${escapeHtml(node.type)}">${escapeHtml(node.type)}</span>
-                    <span class="node-name">${escapeHtml(node.name || node.type)}</span>
-                  </div>
-                  <div class="node-actions">
-                    <button class="btn btn-sm" type="button" data-move-up="${idx}" ${idx === 0 ? "disabled" : ""} title="Move up">&uarr;</button>
-                    <button class="btn btn-sm" type="button" data-move-down="${idx}" ${idx === state.nodes.length - 1 ? "disabled" : ""} title="Move down">&darr;</button>
-                    <button class="btn btn-sm btn-danger" type="button" data-delete-node="${idx}" title="Delete node">&times;</button>
-                  </div>
-                </div>
-                <div class="node-preview">${escapeHtml(summarizeNode(node))}</div>
-              </div>
-            `;
-          });
-        }
-
-        container.innerHTML = html;
-
-        container.querySelectorAll(".node-card").forEach((card) => {
-          card.addEventListener("click", (e) => {
-            if (e.target.closest("button")) return;
-            state.selectedNodeId = card.dataset.nodeId;
-            renderPipeline();
-            renderInspector();
-            switchTab("inspector");
-          });
-        });
-
-        container.querySelectorAll("[data-move-up]").forEach((btn) => {
-          btn.addEventListener("click", () => moveNode(Number(btn.dataset.moveUp), -1));
-        });
-
-        container.querySelectorAll("[data-move-down]").forEach((btn) => {
-          btn.addEventListener("click", () => moveNode(Number(btn.dataset.moveDown), 1));
-        });
-
-        container.querySelectorAll("[data-delete-node]").forEach((btn) => {
-          btn.addEventListener("click", () => removeNode(Number(btn.dataset.deleteNode)));
-        });
-      }
-
-      function renderInspector() {
-        const node = state.nodes.find((n) => n.id === state.selectedNodeId);
-        if (!node) {
-          el.inspectorContent.innerHTML = `
-            <div class="empty-canvas">
-              Select a node on the canvas to edit its configuration, or add a new node above.
-            </div>
-          `;
-          return;
-        }
-
-        const cfg = node.config || {};
-        let fieldsHtml = "";
-
-        if (node.type === "http_request") {
+        } else if (node.type === "http_request") {
           const headersText = JSON.stringify(cfg.headers || {}, null, 2);
           const bodyText =
             cfg.body === null || cfg.body === undefined
@@ -1067,322 +1866,266 @@
               : typeof cfg.body === "string"
               ? cfg.body
               : JSON.stringify(cfg.body, null, 2);
-
-          fieldsHtml = `
+          html += `
             <div class="form-group">
-              <label class="form-label" for="cfgMethod">HTTP Method</label>
-              <select id="cfgMethod" class="select-full">
-                <option value="GET" ${(cfg.method || "GET") === "GET" ? "selected" : ""}>GET</option>
-                <option value="POST" ${cfg.method === "POST" ? "selected" : ""}>POST</option>
-                <option value="PUT" ${cfg.method === "PUT" ? "selected" : ""}>PUT</option>
+              <label class="form-label" for="mHttpMethod">Method</label>
+              <select id="mHttpMethod" class="select-full">
+                ${["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => `<option value="${m}" ${(cfg.method || "GET") === m ? "selected" : ""}>${m}</option>`).join("")}
               </select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfgUrl">
-                <span>URL</span>
-                <span class="form-hint">Supports {{field}} interpolation</span>
-              </label>
-              <input id="cfgUrl" class="input-full" type="text" value="${escapeHtml(cfg.url || "")}" placeholder="https://api.example.com/users/{{user.id}}" />
+              <label class="form-label" for="mHttpUrl"><span>URL</span><span class="form-hint">{{field}} supported</span></label>
+              <input id="mHttpUrl" class="input-full" type="text" value="${escapeHtml(cfg.url || "")}" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfgHeaders">
-                <span>Headers (JSON Object)</span>
-                <span class="form-hint">Supports {{field}}</span>
-              </label>
-              <textarea id="cfgHeaders" class="textarea-full" spellcheck="false">${escapeHtml(headersText)}</textarea>
+              <label class="form-label" for="mHttpHeaders">Headers (JSON)</label>
+              <textarea id="mHttpHeaders" class="textarea-code" spellcheck="false">${escapeHtml(headersText)}</textarea>
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfgBody">
-                <span>Body (JSON or Text, POST/PUT)</span>
-                <span class="form-hint">Optional</span>
-              </label>
-              <textarea id="cfgBody" class="textarea-full" spellcheck="false" placeholder='{"hello": "{{user.name}}"}'>${escapeHtml(bodyText)}</textarea>
+              <label class="form-label" for="mHttpBody">Body (JSON or Text)</label>
+              <textarea id="mHttpBody" class="textarea-code" spellcheck="false">${escapeHtml(bodyText)}</textarea>
             </div>
           `;
         } else if (node.type === "set_json") {
-          const fieldsText = JSON.stringify(cfg.fields || {}, null, 2);
-          fieldsHtml = `
+          html += `
             <div class="form-group">
-              <label class="form-label" for="cfgFields">
-                <span>Fields to Set / Merge (JSON Object)</span>
-                <span class="form-hint">Supports {{field}}</span>
-              </label>
-              <textarea id="cfgFields" class="textarea-full" style="min-height: 160px;" spellcheck="false">${escapeHtml(fieldsText)}</textarea>
+              <label class="form-label" for="mSetMode">Mode</label>
+              <select id="mSetMode" class="select-full">
+                <option value="merge" ${(cfg.mode || "merge") === "merge" ? "selected" : ""}>merge (keep existing fields)</option>
+                <option value="replace" ${cfg.mode === "replace" ? "selected" : ""}>replace (output only fields below)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="mSetFields">Fields (JSON Object)</label>
+              <textarea id="mSetFields" class="textarea-code" style="min-height:170px;" spellcheck="false">${escapeHtml(JSON.stringify(cfg.fields || {}, null, 2))}</textarea>
             </div>
           `;
         } else if (node.type === "if_condition") {
           const op = cfg.operator || "equals";
-          const valStr =
-            cfg.value === undefined || cfg.value === null
-              ? ""
-              : typeof cfg.value === "string"
-              ? cfg.value
-              : JSON.stringify(cfg.value);
-
-          fieldsHtml = `
+          const valStr = cfg.value === undefined || cfg.value === null ? "" : typeof cfg.value === "string" ? cfg.value : JSON.stringify(cfg.value);
+          html += `
             <div class="form-group">
-              <label class="form-label" for="cfgIfField">
-                <span>Field Path</span>
-                <span class="form-hint">e.g. user.plan or status</span>
-              </label>
-              <input id="cfgIfField" class="input-full" type="text" value="${escapeHtml(cfg.field || "")}" placeholder="user.plan" />
+              <label class="form-label" for="mIfField">Field Path</label>
+              <input id="mIfField" class="input-full" type="text" value="${escapeHtml(cfg.field || "")}" placeholder="user.plan" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfgIfOp">Operator</label>
-              <select id="cfgIfOp" class="select-full">
-                <option value="equals" ${op === "equals" ? "selected" : ""}>equals</option>
-                <option value="not_equals" ${op === "not_equals" ? "selected" : ""}>not_equals</option>
-                <option value="exists" ${op === "exists" ? "selected" : ""}>exists</option>
-                <option value="not_exists" ${op === "not_exists" ? "selected" : ""}>not_exists</option>
-                <option value="contains" ${op === "contains" ? "selected" : ""}>contains</option>
+              <label class="form-label" for="mIfOp">Operator</label>
+              <select id="mIfOp" class="select-full">
+                ${["equals", "not_equals", "exists", "not_exists", "contains", "gt", "lt"].map((o) => `<option value="${o}" ${op === o ? "selected" : ""}>${o}</option>`).join("")}
               </select>
             </div>
-            <div class="form-group" id="cfgIfValGroup" style="${op === "exists" || op === "not_exists" ? "display:none" : ""}">
-              <label class="form-label" for="cfgIfVal">
-                <span>Expected Value</span>
-                <span class="form-hint">String, number, or boolean</span>
+            <div class="form-group" id="mIfValGroup" style="${op === "exists" || op === "not_exists" ? "display:none" : ""}">
+              <label class="form-label" for="mIfVal">Expected Value</label>
+              <input id="mIfVal" class="input-full" type="text" value="${escapeHtml(valStr)}" />
+            </div>
+          `;
+        } else if (node.type === "switch") {
+          const cases = Array.isArray(cfg.cases) ? cfg.cases : [];
+          html += `
+            <div class="form-group">
+              <label class="form-label" for="mSwField">Field Path</label>
+              <input id="mSwField" class="input-full" type="text" value="${escapeHtml(cfg.field || "")}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">
+                <span>Cases</span>
+                <button id="mSwAddCase" class="btn btn-sm" type="button">+ Case</button>
               </label>
-              <input id="cfgIfVal" class="input-full" type="text" value="${escapeHtml(valStr)}" placeholder="pro" />
+              <div id="mSwCases">
+                ${cases.map((c, idx) => `
+                  <div class="case-row">
+                    <span class="form-hint" style="width:48px;">case_${idx}</span>
+                    <input class="input-full" type="text" data-case-idx="${idx}" value="${escapeHtml(c?.value ?? "")}" />
+                    <button class="btn btn-sm btn-danger" type="button" data-del-case="${idx}">&times;</button>
+                  </div>
+                `).join("")}
+              </div>
+              <div class="form-hint">Unmatched payloads route to the <strong>DEF</strong> output port.</div>
+            </div>
+          `;
+        } else if (node.type === "delay") {
+          html += `
+            <div class="form-group">
+              <label class="form-label" for="mDelayMs">Delay (milliseconds, max 10000)</label>
+              <input id="mDelayMs" class="input-full" type="number" min="0" max="10000" value="${Number(cfg.ms ?? 500)}" />
             </div>
           `;
         } else if (node.type === "webhook_forward") {
-          const headersText = JSON.stringify(cfg.headers || {}, null, 2);
-          fieldsHtml = `
+          html += `
             <div class="form-group">
-              <label class="form-label" for="cfgForwardUrl">
-                <span>Target URL (POST)</span>
-                <span class="form-hint">Supports {{field}}</span>
-              </label>
-              <input id="cfgForwardUrl" class="input-full" type="text" value="${escapeHtml(cfg.url || "")}" placeholder="https://hooks.example.com/ingest" />
+              <label class="form-label" for="mFwdUrl">Target URL (POST)</label>
+              <input id="mFwdUrl" class="input-full" type="text" value="${escapeHtml(cfg.url || "")}" />
             </div>
             <div class="form-group">
-              <label class="form-label" for="cfgForwardHeaders">Headers (JSON Object)</label>
-              <textarea id="cfgForwardHeaders" class="textarea-full" spellcheck="false">${escapeHtml(headersText)}</textarea>
+              <label class="form-label" for="mFwdHeaders">Headers (JSON)</label>
+              <textarea id="mFwdHeaders" class="textarea-code" spellcheck="false">${escapeHtml(JSON.stringify(cfg.headers || {}, null, 2))}</textarea>
             </div>
           `;
         } else if (node.type === "log") {
-          fieldsHtml = `
+          html += `
             <div class="form-group">
-              <label class="form-label" for="cfgLogMsg">
-                <span>Log Prefix / Message</span>
-                <span class="form-hint">Optional label printed with payload</span>
-              </label>
-              <input id="cfgLogMsg" class="input-full" type="text" value="${escapeHtml(cfg.message || "")}" placeholder="Audit step for {{user.name}}" />
+              <label class="form-label" for="mLogMsg">Log Message</label>
+              <input id="mLogMsg" class="input-full" type="text" value="${escapeHtml(cfg.message || "")}" />
             </div>
           `;
         }
 
-        el.inspectorContent.innerHTML = `
-          <div class="section-title">
-            <span>${escapeHtml(node.type)}</span>
-            <span class="form-hint">${escapeHtml(node.id)}</span>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="nodeNameInput">Node Label</label>
-            <input id="nodeNameInput" class="input-full" type="text" value="${escapeHtml(node.name || "")}" />
-          </div>
-          ${fieldsHtml}
-        `;
+        el.modalParamsBody.innerHTML = html;
 
-        const nameInput = document.getElementById("nodeNameInput");
-        nameInput.addEventListener("input", () => {
-          node.name = nameInput.value;
+        const nameEl = document.getElementById("mNodeName");
+        nameEl.addEventListener("input", () => {
+          node.name = nameEl.value;
+          el.modalTitle.textContent = node.name || def.label;
           setDirty(true);
-          renderPipeline();
+          renderCanvas();
         });
 
-        if (node.type === "http_request") {
-          const methodEl = document.getElementById("cfgMethod");
-          const urlEl = document.getElementById("cfgUrl");
-          const headersEl = document.getElementById("cfgHeaders");
-          const bodyEl = document.getElementById("cfgBody");
+        const parseScalar = (raw) => {
+          if (raw === "true") return true;
+          if (raw === "false") return false;
+          if (raw !== "" && !Number.isNaN(Number(raw)) && raw.trim() !== "") return Number(raw);
+          return raw;
+        };
 
-          methodEl.addEventListener("change", () => {
-            node.config.method = methodEl.value;
-            setDirty(true);
-            renderPipeline();
-          });
-          urlEl.addEventListener("input", () => {
-            node.config.url = urlEl.value;
-            setDirty(true);
-            renderPipeline();
-          });
-          headersEl.addEventListener("change", () => {
-            const raw = headersEl.value.trim();
-            if (!raw) {
-              node.config.headers = {};
-              setDirty(true);
-              return;
-            }
+        if (node.type === "http_request") {
+          const m = document.getElementById("mHttpMethod");
+          const u = document.getElementById("mHttpUrl");
+          const h = document.getElementById("mHttpHeaders");
+          const b = document.getElementById("mHttpBody");
+          m.addEventListener("change", () => { node.config.method = m.value; setDirty(true); renderCanvas(); });
+          u.addEventListener("input", () => { node.config.url = u.value; setDirty(true); renderCanvas(); });
+          h.addEventListener("change", () => {
             try {
-              const parsed = JSON.parse(raw);
-              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-                throw new Error("Headers must be a JSON object");
-              }
-              node.config.headers = parsed;
+              const p = h.value.trim() ? JSON.parse(h.value) : {};
+              if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Must be JSON object");
+              node.config.headers = p;
               setDirty(true);
-            } catch (err) {
-              showToast("Invalid headers JSON: " + err.message, true);
-            }
+            } catch (err) { showToast("Invalid headers JSON: " + err.message, true); }
           });
-          bodyEl.addEventListener("change", () => {
-            const raw = bodyEl.value.trim();
-            if (!raw) {
-              node.config.body = null;
-              setDirty(true);
-              return;
-            }
-            try {
-              node.config.body = JSON.parse(raw);
-            } catch {
-              node.config.body = bodyEl.value;
-            }
+          b.addEventListener("change", () => {
+            const raw = b.value.trim();
+            if (!raw) { node.config.body = null; setDirty(true); return; }
+            try { node.config.body = JSON.parse(raw); } catch { node.config.body = b.value; }
             setDirty(true);
           });
         } else if (node.type === "set_json") {
-          const fieldsEl = document.getElementById("cfgFields");
-          fieldsEl.addEventListener("change", () => {
+          const modeEl = document.getElementById("mSetMode");
+          const fEl = document.getElementById("mSetFields");
+          modeEl.addEventListener("change", () => { node.config.mode = modeEl.value; setDirty(true); });
+          fEl.addEventListener("change", () => {
             try {
-              const parsed = JSON.parse(fieldsEl.value || "{}");
-              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-                throw new Error("Fields must be a JSON object");
-              }
-              node.config.fields = parsed;
+              const p = JSON.parse(fEl.value || "{}");
+              if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Must be JSON object");
+              node.config.fields = p;
               setDirty(true);
-              renderPipeline();
-            } catch (err) {
-              showToast("Invalid fields JSON: " + err.message, true);
-            }
+              renderCanvas();
+            } catch (err) { showToast("Invalid fields JSON: " + err.message, true); }
           });
         } else if (node.type === "if_condition") {
-          const fieldEl = document.getElementById("cfgIfField");
-          const opEl = document.getElementById("cfgIfOp");
-          const valEl = document.getElementById("cfgIfVal");
-          const valGroup = document.getElementById("cfgIfValGroup");
-
-          fieldEl.addEventListener("input", () => {
-            node.config.field = fieldEl.value;
+          const fEl = document.getElementById("mIfField");
+          const oEl = document.getElementById("mIfOp");
+          const vEl = document.getElementById("mIfVal");
+          const vg = document.getElementById("mIfValGroup");
+          fEl.addEventListener("input", () => { node.config.field = fEl.value; setDirty(true); renderCanvas(); });
+          oEl.addEventListener("change", () => {
+            node.config.operator = oEl.value;
+            vg.style.display = oEl.value === "exists" || oEl.value === "not_exists" ? "none" : "";
             setDirty(true);
-            renderPipeline();
+            renderCanvas();
           });
-          opEl.addEventListener("change", () => {
-            node.config.operator = opEl.value;
-            valGroup.style.display =
-              opEl.value === "exists" || opEl.value === "not_exists" ? "none" : "";
+          vEl.addEventListener("input", () => { node.config.value = parseScalar(vEl.value); setDirty(true); renderCanvas(); });
+        } else if (node.type === "switch") {
+          const fEl = document.getElementById("mSwField");
+          fEl.addEventListener("input", () => { node.config.field = fEl.value; setDirty(true); renderCanvas(); });
+          document.getElementById("mSwAddCase").addEventListener("click", () => {
+            node.config.cases = Array.isArray(node.config.cases) ? node.config.cases : [];
+            node.config.cases.push({ value: `case_${node.config.cases.length}` });
             setDirty(true);
-            renderPipeline();
+            renderCanvas();
+            renderNodeModal();
           });
-          valEl.addEventListener("input", () => {
-            const raw = valEl.value;
-            if (raw === "true") node.config.value = true;
-            else if (raw === "false") node.config.value = false;
-            else if (raw !== "" && !Number.isNaN(Number(raw)) && raw.trim() !== "") {
-              node.config.value = Number(raw);
-            } else {
-              node.config.value = raw;
-            }
+          el.modalParamsBody.querySelectorAll("[data-case-idx]").forEach((inp) => {
+            inp.addEventListener("input", () => {
+              const i = Number(inp.dataset.caseIdx);
+              node.config.cases[i] = { value: parseScalar(inp.value) };
+              setDirty(true);
+              renderCanvas();
+            });
+          });
+          el.modalParamsBody.querySelectorAll("[data-del-case]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const i = Number(btn.dataset.delCase);
+              node.config.cases.splice(i, 1);
+              setDirty(true);
+              renderCanvas();
+              renderNodeModal();
+            });
+          });
+        } else if (node.type === "delay") {
+          const dEl = document.getElementById("mDelayMs");
+          dEl.addEventListener("input", () => {
+            node.config.ms = Math.max(0, Math.min(10000, Number(dEl.value) || 0));
             setDirty(true);
-            renderPipeline();
+            renderCanvas();
           });
         } else if (node.type === "webhook_forward") {
-          const urlEl = document.getElementById("cfgForwardUrl");
-          const headersEl = document.getElementById("cfgForwardHeaders");
-          urlEl.addEventListener("input", () => {
-            node.config.url = urlEl.value;
-            setDirty(true);
-            renderPipeline();
-          });
-          headersEl.addEventListener("change", () => {
-            const raw = headersEl.value.trim();
-            if (!raw) {
-              node.config.headers = {};
-              setDirty(true);
-              return;
-            }
+          const uEl = document.getElementById("mFwdUrl");
+          const hEl = document.getElementById("mFwdHeaders");
+          uEl.addEventListener("input", () => { node.config.url = uEl.value; setDirty(true); renderCanvas(); });
+          hEl.addEventListener("change", () => {
             try {
-              const parsed = JSON.parse(raw);
-              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-                throw new Error("Headers must be a JSON object");
-              }
-              node.config.headers = parsed;
+              const p = hEl.value.trim() ? JSON.parse(hEl.value) : {};
+              if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Must be JSON object");
+              node.config.headers = p;
               setDirty(true);
-            } catch (err) {
-              showToast("Invalid headers JSON: " + err.message, true);
-            }
+            } catch (err) { showToast("Invalid headers JSON: " + err.message, true); }
           });
         } else if (node.type === "log") {
-          const msgEl = document.getElementById("cfgLogMsg");
-          msgEl.addEventListener("input", () => {
-            node.config.message = msgEl.value;
-            setDirty(true);
-            renderPipeline();
-          });
+          const lEl = document.getElementById("mLogMsg");
+          lEl.addEventListener("input", () => { node.config.message = lEl.value; setDirty(true); renderCanvas(); });
         }
       }
 
-      function renderExecutionResult(result, label = "Latest Output") {
-        if (!result) {
-          el.liveResultContainer.innerHTML = "";
+      function renderLiveSummary() {
+        const r = state.activeRun;
+        if (!r) {
+          el.liveSummaryBox.innerHTML = "";
           return;
         }
-        const status = result.status || "error";
-        const stoppedEarly = Boolean(result.stopped_early);
-        const steps = Array.isArray(result.steps) ? result.steps : [];
-        const finalOut = result.output !== undefined ? result.output : result.final_output;
-
-        const stepsHtml = steps
-          .map(
-            (s) => `
-              <div class="step-trace-item">
-                <div class="step-trace-head">
-                  <strong>${escapeHtml(s.node_name || s.node_id)} (${escapeHtml(s.node_type)})</strong>
-                  <span>
-                    <span class="status-badge status-${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
-                    ${s.duration_ms ?? 0}ms
-                  </span>
-                </div>
-                ${s.detail ? `<div class="step-trace-detail">${escapeHtml(s.detail)}</div>` : ""}
-              </div>
-            `
-          )
-          .join("");
-
-        el.liveResultContainer.innerHTML = `
-          <div class="section-title">
-            <span>${escapeHtml(label)}</span>
+        const status = r.status || "error";
+        const finalOut = r.output !== undefined ? r.output : r.final_output;
+        el.liveSummaryBox.innerHTML = `
+          <div class="section-head">
+            <span>Run Result</span>
             <span>
-              ${stoppedEarly ? '<span class="status-badge status-stopped">STOPPED EARLY</span> ' : ""}
-              <span class="status-badge status-${escapeHtml(status)}">${escapeHtml(status)}</span>
+              ${r.stopped_early ? '<span class="status-pill status-stopped">EARLY</span> ' : ""}
+              <span class="status-pill status-${escapeHtml(status)}">${escapeHtml(status)}</span>
             </span>
           </div>
-          ${result.error ? `<div class="step-trace-detail" style="color: var(--err); font-weight: 600;">${escapeHtml(result.error)}</div>` : ""}
+          ${r.error ? `<div class="form-hint" style="color:var(--err); font-weight:700; margin-bottom:6px;">${escapeHtml(r.error)}</div>` : ""}
           <pre class="code-box">${escapeHtml(JSON.stringify(finalOut ?? {}, null, 2))}</pre>
-          ${steps.length ? `<div class="step-trace">${stepsHtml}</div>` : ""}
         `;
       }
 
       function renderHistory() {
         if (!state.activeId) {
-          el.historyList.innerHTML = `<div class="form-hint">Save the workflow to view execution history.</div>`;
+          el.historyList.innerHTML = `<div class="form-hint">Save workflow to record execution history.</div>`;
           return;
         }
         if (!state.executions.length) {
-          el.historyList.innerHTML = `<div class="form-hint">No executions recorded yet. Click "Test Trigger" to run.</div>`;
+          el.historyList.innerHTML = `<div class="form-hint">No runs yet. Click Execute above.</div>`;
           return;
         }
 
         el.historyList.innerHTML = state.executions
-          .map((exec) => {
-            const active = exec.id === state.selectedExecutionId;
-            const early = exec.output && exec.output.stopped_early;
+          .map((ex) => {
+            const active = ex.id === state.selectedExecutionId;
+            const stepsCount = Array.isArray(ex.output?.steps) ? ex.output.steps.length : 0;
             return `
-              <button class="history-item ${active ? "active" : ""}" type="button" data-exec-id="${escapeHtml(exec.id)}">
-                <div class="history-meta">
-                  <span>${escapeHtml(exec.created_at)}</span>
-                  <span>
-                    ${early ? '<span class="status-badge status-stopped">EARLY</span> ' : ""}
-                    <span class="status-badge status-${escapeHtml(exec.status)}">${escapeHtml(exec.status)}</span>
-                  </span>
+              <button class="history-item ${active ? "active" : ""}" type="button" data-exec-id="${escapeHtml(ex.id)}">
+                <div class="history-row">
+                  <span>${escapeHtml(ex.created_at)}</span>
+                  <span class="status-pill status-${escapeHtml(ex.status)}">${escapeHtml(ex.status)} (${stepsCount})</span>
                 </div>
               </button>
             `;
@@ -1394,45 +2137,13 @@
             const found = state.executions.find((x) => x.id === btn.dataset.execId);
             if (!found) return;
             state.selectedExecutionId = found.id;
+            state.activeRun = { status: found.status, ...(found.output || {}) };
             renderHistory();
-            renderExecutionResult(
-              {
-                status: found.status,
-                ...(found.output || {}),
-              },
-              `Execution ${found.id.slice(0, 8)}`
-            );
+            renderLiveSummary();
+            renderCanvas();
+            if (state.modalNodeId) renderNodeModal();
           });
         });
-      }
-
-      function addNode(type) {
-        const node = defaultNode(type);
-        state.nodes.push(node);
-        state.selectedNodeId = node.id;
-        setDirty(true);
-        renderPipeline();
-        renderInspector();
-        switchTab("inspector");
-      }
-
-      function moveNode(index, delta) {
-        const nextIndex = index + delta;
-        if (nextIndex < 0 || nextIndex >= state.nodes.length) return;
-        const [item] = state.nodes.splice(index, 1);
-        state.nodes.splice(nextIndex, 0, item);
-        setDirty(true);
-        renderPipeline();
-      }
-
-      function removeNode(index) {
-        const [removed] = state.nodes.splice(index, 1);
-        if (removed && removed.id === state.selectedNodeId) {
-          state.selectedNodeId = state.nodes[0]?.id || null;
-        }
-        setDirty(true);
-        renderPipeline();
-        renderInspector();
       }
 
       async function apiFetch(url, options = {}) {
@@ -1442,19 +2153,37 @@
         });
         const text = await res.text();
         let data = null;
-        try {
-          data = text ? JSON.parse(text) : null;
-        } catch {
-          data = { raw: text };
-        }
+        try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
         if (!res.ok) {
-          const msg = data?.error || `Request failed (${res.status})`;
-          const err = new Error(msg);
+          const err = new Error(data?.error || `Request failed (${res.status})`);
           err.status = res.status;
-          err.data = data;
           throw err;
         }
         return data;
+      }
+
+      function normalizeLoadedWorkflow(wf) {
+        let nodes = Array.isArray(wf.nodes) ? structuredClone(wf.nodes) : [];
+        let connections = Array.isArray(wf.connections) ? structuredClone(wf.connections) : [];
+
+        const allOrigin = nodes.length > 0 && nodes.every((n) => !n.x && !n.y);
+        if (allOrigin) {
+          nodes.forEach((n, idx) => {
+            n.x = 60 + idx * 290;
+            n.y = 180;
+          });
+        }
+        if (connections.length === 0 && nodes.length > 1 && !nodes.some((n) => n.type === "webhook_trigger")) {
+          for (let i = 0; i < nodes.length - 1; i++) {
+            connections.push({
+              id: genId("edge"),
+              from: nodes[i].id,
+              from_port: "main",
+              to: nodes[i + 1].id,
+            });
+          }
+        }
+        return { nodes, connections };
       }
 
       async function loadWorkflows(preferredId = null) {
@@ -1463,31 +2192,35 @@
 
         if (!list.length) {
           const draft = createStarterDraft();
-          state.activeId = draft.id;
+          state.activeId = null;
           state.name = draft.name;
           state.nodes = draft.nodes;
-          state.selectedNodeId = draft.nodes[0]?.id || null;
+          state.connections = draft.connections;
           state.executions = [];
-          state.lastLiveResult = null;
+          state.activeRun = null;
           setDirty(true);
           renderAll();
+          fitView();
           return;
         }
 
-        const target =
-          list.find((w) => w.id === (preferredId || state.activeId)) || list[0];
+        const target = list.find((w) => w.id === (preferredId || state.activeId)) || list[0];
         selectWorkflow(target);
       }
 
       function selectWorkflow(wf) {
+        const norm = normalizeLoadedWorkflow(wf);
         state.activeId = wf.id;
         state.name = wf.name;
-        state.nodes = Array.isArray(wf.nodes) ? structuredClone(wf.nodes) : [];
-        state.selectedNodeId = state.nodes[0]?.id || null;
-        state.lastLiveResult = null;
+        state.nodes = norm.nodes;
+        state.connections = norm.connections;
+        state.selectedNodeId = null;
+        state.selectedWireId = null;
+        state.activeRun = null;
         state.selectedExecutionId = null;
         setDirty(false);
         renderAll();
+        fitView();
         loadExecutions(wf.id);
       }
 
@@ -1498,8 +2231,7 @@
           return;
         }
         try {
-          const rows = await apiFetch(`/api/workflows/${workflowId}/executions`);
-          state.executions = rows;
+          state.executions = await apiFetch(`/api/workflows/${workflowId}/executions`);
           renderHistory();
         } catch (err) {
           showToast(err.message, true);
@@ -1510,64 +2242,46 @@
         const name = el.workflowNameInput.value.trim();
         if (!name) {
           showToast("Workflow name cannot be empty", true);
-          el.workflowNameInput.focus();
           return null;
         }
         state.name = name;
 
-        // Flush any focused JSON textarea changes before saving
-        const activeInput = document.activeElement;
-        if (activeInput && activeInput.tagName === "TEXTAREA" && activeInput.id !== "testPayloadInput") {
-          activeInput.dispatchEvent(new Event("change"));
+        const active = document.activeElement;
+        if (active && active.tagName === "TEXTAREA" && active.id !== "testPayloadInput") {
+          active.dispatchEvent(new Event("change"));
         }
 
-        state.saving = true;
         el.saveWorkflowBtn.disabled = true;
         try {
-          let saved;
-          if (state.activeId) {
-            saved = await apiFetch(`/api/workflows/${state.activeId}`, {
-              method: "PUT",
-              body: JSON.stringify({ name: state.name, nodes: state.nodes }),
-            });
-          } else {
-            saved = await apiFetch("/api/workflows", {
-              method: "POST",
-              body: JSON.stringify({ name: state.name, nodes: state.nodes }),
-            });
-          }
+          const body = JSON.stringify({
+            name: state.name,
+            nodes: state.nodes,
+            connections: state.connections,
+          });
+          const saved = state.activeId
+            ? await apiFetch(`/api/workflows/${state.activeId}`, { method: "PUT", body })
+            : await apiFetch("/api/workflows", { method: "POST", body });
+
           state.activeId = saved.id;
           state.name = saved.name;
-          state.nodes = Array.isArray(saved.nodes) ? saved.nodes : [];
+          state.nodes = Array.isArray(saved.nodes) ? saved.nodes : state.nodes;
+          state.connections = Array.isArray(saved.connections) ? saved.connections : state.connections;
           setDirty(false);
-          await loadWorkflows(saved.id);
+          const list = await apiFetch("/api/workflows");
+          state.workflows = list;
+          renderTopbar();
+          renderCanvas();
           showToast("Workflow saved");
           return saved;
         } catch (err) {
           showToast(err.message, true);
           return null;
         } finally {
-          state.saving = false;
           el.saveWorkflowBtn.disabled = false;
         }
       }
 
-      async function deleteCurrentWorkflow() {
-        if (!state.activeId) return;
-        if (!window.confirm(`Delete workflow "${state.name}"?`)) return;
-        try {
-          await apiFetch(`/api/workflows/${state.activeId}`, { method: "DELETE" });
-          state.activeId = null;
-          state.executions = [];
-          state.lastLiveResult = null;
-          showToast("Workflow deleted");
-          await loadWorkflows();
-        } catch (err) {
-          showToast(err.message, true);
-        }
-      }
-
-      async function runTestTrigger() {
+      async function executeWorkflow() {
         let payload;
         try {
           payload = JSON.parse(el.testPayloadInput.value || "{}");
@@ -1581,9 +2295,10 @@
           if (!saved) return;
         }
 
-        state.testing = true;
-        el.testTriggerBtn.disabled = true;
-        el.testTriggerBtn.textContent = "Running...";
+        el.runWorkflowBtn.disabled = true;
+        el.drawerRunBtn.disabled = true;
+        el.modalExecuteBtn.disabled = true;
+        el.runWorkflowBtn.textContent = "Running...";
         try {
           const res = await fetch(`/webhook/${state.activeId}`, {
             method: "POST",
@@ -1591,51 +2306,136 @@
             body: JSON.stringify(payload),
           });
           const data = await res.json();
-          state.lastLiveResult = data;
+          state.activeRun = data;
           state.selectedExecutionId = data.execution_id || null;
-          renderExecutionResult(data, "Live Trigger Result");
+          renderLiveSummary();
+          renderCanvas();
+          if (state.modalNodeId) renderNodeModal();
           await loadExecutions(state.activeId);
           showToast(
-            data.status === "success"
-              ? data.stopped_early
-                ? "Completed (stopped early at condition)"
-                : "Execution succeeded"
-              : "Execution finished with error",
+            data.status === "success" ? "Workflow executed" : "Execution failed",
             data.status !== "success"
           );
         } catch (err) {
-          showToast("Trigger failed: " + err.message, true);
+          showToast("Execution failed: " + err.message, true);
         } finally {
-          state.testing = false;
-          el.testTriggerBtn.disabled = false;
-          el.testTriggerBtn.textContent = "Test Trigger";
+          el.runWorkflowBtn.disabled = false;
+          el.drawerRunBtn.disabled = false;
+          el.modalExecuteBtn.disabled = false;
+          el.runWorkflowBtn.innerHTML = "&#9654; Execute";
+        }
+      }
+
+      async function deleteCurrentWorkflow() {
+        if (!state.activeId) return;
+        if (!window.confirm(`Delete workflow "${state.name}"?`)) return;
+        try {
+          await apiFetch(`/api/workflows/${state.activeId}`, { method: "DELETE" });
+          state.activeId = null;
+          await loadWorkflows();
+          showToast("Workflow deleted");
+        } catch (err) {
+          showToast(err.message, true);
         }
       }
 
       function renderAll() {
         renderTopbar();
-        renderPipeline();
-        renderInspector();
-        renderExecutionResult(state.lastLiveResult, "Live Trigger Result");
+        renderCanvas();
+        renderLiveSummary();
         renderHistory();
       }
 
-      // Event Bindings
+      // Canvas Pan & Zoom
+      el.canvasViewport.addEventListener("pointerdown", (e) => {
+        if (e.target.closest(".graph-node") || e.target.closest(".canvas-hud") || e.target.closest(".wire-delete-btn")) return;
+        state.selectedNodeId = null;
+        state.selectedWireId = null;
+        renderNodesSelection();
+        renderWires();
+
+        el.canvasViewport.classList.add("panning");
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const origPanX = state.panX;
+        const origPanY = state.panY;
+
+        const onMove = (ev) => {
+          state.panX = origPanX + (ev.clientX - startX);
+          state.panY = origPanY + (ev.clientY - startY);
+          updateCanvasTransform();
+        };
+
+        const onUp = () => {
+          el.canvasViewport.classList.remove("panning");
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+
+      el.canvasViewport.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const rect = el.canvasViewport.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.09 : 0.91;
+        const nextZoom = Math.max(0.4, Math.min(1.6, state.zoom * factor));
+        state.panX = mx - ((mx - state.panX) / state.zoom) * nextZoom;
+        state.panY = my - ((my - state.panY) / state.zoom) * nextZoom;
+        state.zoom = nextZoom;
+        updateCanvasTransform();
+      }, { passive: false });
+
+      // Drag & Drop from Palette
+      el.canvasViewport.addEventListener("dragover", (e) => { e.preventDefault(); });
+      el.canvasViewport.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const type = e.dataTransfer.getData("text/rustflow-node");
+        if (!type || !NODE_DEFS[type]) return;
+        const pt = clientToStage(e.clientX, e.clientY);
+        addNodeAt(type, pt.x - 112, pt.y - 40);
+      });
+
+      // Keyboard Delete for selected wire/node
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && state.modalNodeId) {
+          closeNodeModal();
+          return;
+        }
+        const tag = document.activeElement?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (e.key === "Delete" || e.key === "Backspace") {
+          if (state.selectedWireId) {
+            deleteWire(state.selectedWireId);
+          } else if (state.selectedNodeId) {
+            deleteNode(state.selectedNodeId);
+          }
+        }
+      });
+
+      // Topbar & HUD bindings
       el.workflowSelect.addEventListener("change", () => {
-        const id = el.workflowSelect.value;
-        const wf = state.workflows.find((w) => w.id === id);
+        const wf = state.workflows.find((w) => w.id === el.workflowSelect.value);
         if (wf) selectWorkflow(wf);
       });
 
       el.newWorkflowBtn.addEventListener("click", () => {
+        const t = createNode("webhook_trigger", 80, 180);
+        const l = createNode("log", 380, 180);
         state.activeId = null;
         state.name = "Untitled Workflow";
-        state.nodes = [defaultNode("log")];
-        state.selectedNodeId = state.nodes[0].id;
+        state.nodes = [t, l];
+        state.connections = [{ id: genId("edge"), from: t.id, from_port: "main", to: l.id }];
+        state.selectedNodeId = null;
+        state.selectedWireId = null;
+        state.activeRun = null;
         state.executions = [];
-        state.lastLiveResult = null;
         setDirty(true);
         renderAll();
+        fitView();
       });
 
       el.workflowNameInput.addEventListener("input", () => {
@@ -1643,12 +2443,9 @@
         setDirty(true);
       });
 
-      el.saveWorkflowBtn.addEventListener("click", saveWorkflow);
-      el.deleteWorkflowBtn.addEventListener("click", deleteCurrentWorkflow);
-
       el.copyWebhookBtn.addEventListener("click", async () => {
-        const url = fullWebhookUrl(state.activeId);
-        if (!url) return;
+        if (!state.activeId) return;
+        const url = `${window.location.origin}/webhook/${state.activeId}`;
         try {
           await navigator.clipboard.writeText(url);
           showToast("Webhook URL copied");
@@ -1657,21 +2454,44 @@
         }
       });
 
-      document.querySelectorAll("[data-add-node]").forEach((btn) => {
-        btn.addEventListener("click", () => addNode(btn.dataset.addNode));
-      });
-
-      document.querySelectorAll(".tab-btn").forEach((btn) => {
-        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-      });
-
-      el.testTriggerBtn.addEventListener("click", runTestTrigger);
+      el.saveWorkflowBtn.addEventListener("click", saveWorkflow);
+      el.runWorkflowBtn.addEventListener("click", executeWorkflow);
+      el.drawerRunBtn.addEventListener("click", executeWorkflow);
+      el.modalExecuteBtn.addEventListener("click", executeWorkflow);
+      el.deleteWorkflowBtn.addEventListener("click", deleteCurrentWorkflow);
       el.refreshHistoryBtn.addEventListener("click", () => loadExecutions(state.activeId));
 
+      el.zoomInBtn.addEventListener("click", () => {
+        state.zoom = Math.min(1.6, state.zoom * 1.15);
+        updateCanvasTransform();
+      });
+      el.zoomOutBtn.addEventListener("click", () => {
+        state.zoom = Math.max(0.4, state.zoom / 1.15);
+        updateCanvasTransform();
+      });
+      el.fitViewBtn.addEventListener("click", fitView);
+      el.autoLayoutBtn.addEventListener("click", autoLayout);
+
+      el.toggleDrawerBtn.addEventListener("click", () => {
+        const collapsed = el.workbench.classList.toggle("drawer-collapsed");
+        el.toggleDrawerBtn.innerHTML = collapsed ? "&laquo;" : "&raquo;";
+        setTimeout(renderWires, 20);
+      });
+
+      el.modalCloseBtn.addEventListener("click", closeNodeModal);
+      el.nodeModalBackdrop.addEventListener("click", (e) => {
+        if (e.target === el.nodeModalBackdrop) closeNodeModal();
+      });
+
       // Init
+      renderPalette();
       loadWorkflows().catch((err) => {
         showToast("Failed to load workflows: " + err.message, true);
+        const draft = createStarterDraft();
+        state.nodes = draft.nodes;
+        state.connections = draft.connections;
         renderAll();
+        fitView();
       });
     })();
   </script>

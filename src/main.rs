@@ -20,7 +20,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::executor::{execute_workflow, WorkflowNode};
+use crate::executor::{execute_workflow, WorkflowConnection, WorkflowNode};
 
 #[derive(Clone)]
 struct AppState {
@@ -33,6 +33,7 @@ struct WorkflowRow {
     id: Uuid,
     name: String,
     nodes: Value,
+    connections: Value,
     updated_at: String,
 }
 
@@ -49,6 +50,8 @@ struct ExecutionRow {
 struct WorkflowPayload {
     name: String,
     nodes: Vec<WorkflowNode>,
+    #[serde(default)]
+    connections: Vec<WorkflowConnection>,
 }
 
 struct ApiError {
@@ -106,7 +109,7 @@ async fn main() {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .pool_max_idle_per_host(2)
-        .user_agent("rust-flow/0.1")
+        .user_agent("rust-flow/0.2")
         .build()
         .expect("Failed to build reqwest client");
 
@@ -152,8 +155,18 @@ async fn init_schema(db: &PgPool) -> Result<(), sqlx::Error> {
             id UUID PRIMARY KEY,
             name TEXT NOT NULL,
             nodes JSONB NOT NULL,
+            connections JSONB NOT NULL DEFAULT '[]'::jsonb,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        ALTER TABLE workflows
+        ADD COLUMN IF NOT EXISTS connections JSONB NOT NULL DEFAULT '[]'::jsonb
         "#,
     )
     .execute(db)
@@ -196,6 +209,7 @@ async fn list_workflows(State(state): State<AppState>) -> Result<Json<Vec<Workfl
             id,
             name,
             nodes,
+            connections,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         FROM workflows
         ORDER BY updated_at DESC
@@ -222,21 +236,25 @@ async fn create_workflow(
 
     let id = Uuid::new_v4();
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
+    let connections_json =
+        serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
 
     let created = sqlx::query_as::<_, WorkflowRow>(
         r#"
-        INSERT INTO workflows (id, name, nodes, updated_at)
-        VALUES ($1, $2, $3, NOW())
+        INSERT INTO workflows (id, name, nodes, connections, updated_at)
+        VALUES ($1, $2, $3, $4, NOW())
         RETURNING
             id,
             name,
             nodes,
+            connections,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
     .bind(id)
     .bind(name)
     .bind(nodes_json)
+    .bind(connections_json)
     .fetch_one(&state.db)
     .await
     .map_err(ApiError::internal)?;
@@ -258,22 +276,26 @@ async fn update_workflow(
     }
 
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
+    let connections_json =
+        serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
 
     let updated = sqlx::query_as::<_, WorkflowRow>(
         r#"
         UPDATE workflows
-        SET name = $2, nodes = $3, updated_at = NOW()
+        SET name = $2, nodes = $3, connections = $4, updated_at = NOW()
         WHERE id = $1
         RETURNING
             id,
             name,
             nodes,
+            connections,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
     .bind(id)
     .bind(name)
     .bind(nodes_json)
+    .bind(connections_json)
     .fetch_optional(&state.db)
     .await
     .map_err(ApiError::internal)?
@@ -346,6 +368,7 @@ async fn trigger_webhook(
             id,
             name,
             nodes,
+            connections,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         FROM workflows
         WHERE id = $1
@@ -366,8 +389,10 @@ async fn trigger_webhook(
 
     let nodes: Vec<WorkflowNode> = serde_json::from_value(row.nodes)
         .map_err(|e| ApiError::internal(format!("Stored workflow nodes are invalid: {e}")))?;
+    let connections: Vec<WorkflowConnection> = serde_json::from_value(row.connections)
+        .map_err(|e| ApiError::internal(format!("Stored workflow connections are invalid: {e}")))?;
 
-    let summary = execute_workflow(&state.http, &nodes, input_payload).await;
+    let summary = execute_workflow(&state.http, &nodes, &connections, input_payload).await;
     let execution_id = Uuid::new_v4();
     let stored_output = serde_json::to_value(&summary).map_err(ApiError::internal)?;
 

@@ -1,8 +1,16 @@
-use std::time::Instant;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+
+const MAX_EXECUTION_STEPS: usize = 100;
+const MAX_DELAY_MS: u64 = 10_000;
+
+fn default_main_port() -> String {
+    "main".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowNode {
@@ -12,15 +20,31 @@ pub struct WorkflowNode {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
     pub config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowConnection {
+    pub id: String,
+    pub from: String,
+    #[serde(default = "default_main_port")]
+    pub from_port: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
+    WebhookTrigger,
     HttpRequest,
     SetJson,
     IfCondition,
+    Switch,
+    Delay,
     WebhookForward,
     Log,
 }
@@ -28,9 +52,12 @@ pub enum NodeType {
 impl NodeType {
     pub fn as_str(&self) -> &'static str {
         match self {
+            NodeType::WebhookTrigger => "webhook_trigger",
             NodeType::HttpRequest => "http_request",
             NodeType::SetJson => "set_json",
             NodeType::IfCondition => "if_condition",
+            NodeType::Switch => "switch",
+            NodeType::Delay => "delay",
             NodeType::WebhookForward => "webhook_forward",
             NodeType::Log => "log",
         }
@@ -43,9 +70,12 @@ pub struct StepResult {
     pub node_type: String,
     pub node_name: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    pub input: Value,
     pub output: Value,
 }
 
@@ -61,16 +91,106 @@ pub struct ExecutionSummary {
     pub steps: Vec<StepResult>,
 }
 
-/// Executes a workflow's nodes sequentially against an initial JSON payload.
+/// Executes a workflow graph starting from its trigger/root node(s), following
+/// port-based connections (`main`, `true`/`false`, `case_0`/`default`).
+/// If `connections` is empty and no explicit `webhook_trigger` exists, falls back
+/// to sequential ordering for backwards compatibility with legacy linear workflows.
 pub async fn execute_workflow(
     client: &reqwest::Client,
     nodes: &[WorkflowNode],
+    connections: &[WorkflowConnection],
     initial_payload: Value,
 ) -> ExecutionSummary {
-    let mut payload = initial_payload;
-    let mut steps = Vec::with_capacity(nodes.len());
+    if nodes.is_empty() {
+        return ExecutionSummary {
+            status: "success".to_string(),
+            stopped_early: false,
+            stopped_at: None,
+            error: None,
+            final_output: initial_payload,
+            steps: Vec::new(),
+        };
+    }
 
-    for node in nodes {
+    let node_map: HashMap<&str, &WorkflowNode> =
+        nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+
+    // Backwards-compatible linear fallback when connections are omitted
+    let effective_connections: Vec<WorkflowConnection> = if connections.is_empty()
+        && nodes.len() > 1
+        && !nodes.iter().any(|n| n.node_type == NodeType::WebhookTrigger)
+    {
+        nodes
+            .windows(2)
+            .enumerate()
+            .map(|(idx, pair)| WorkflowConnection {
+                id: format!("auto-{idx}"),
+                from: pair[0].id.clone(),
+                from_port: "main".to_string(),
+                to: pair[1].id.clone(),
+            })
+            .collect()
+    } else {
+        connections.to_vec()
+    };
+
+    let mut outgoing: HashMap<&str, Vec<&WorkflowConnection>> = HashMap::new();
+    let mut incoming_targets: HashSet<&str> = HashSet::new();
+    for conn in &effective_connections {
+        if node_map.contains_key(conn.from.as_str()) && node_map.contains_key(conn.to.as_str()) {
+            outgoing.entry(conn.from.as_str()).or_default().push(conn);
+            incoming_targets.insert(conn.to.as_str());
+        }
+    }
+
+    // Determine entry nodes: explicit WebhookTrigger first, otherwise root nodes (no incoming edges)
+    let mut queue: VecDeque<(String, Value)> = VecDeque::new();
+    let triggers: Vec<&WorkflowNode> = nodes
+        .iter()
+        .filter(|n| n.node_type == NodeType::WebhookTrigger)
+        .collect();
+
+    if !triggers.is_empty() {
+        for t in triggers {
+            queue.push_back((t.id.clone(), initial_payload.clone()));
+        }
+    } else {
+        let roots: Vec<&WorkflowNode> = nodes
+            .iter()
+            .filter(|n| !incoming_targets.contains(n.id.as_str()))
+            .collect();
+        if !roots.is_empty() {
+            for r in roots {
+                queue.push_back((r.id.clone(), initial_payload.clone()));
+            }
+        } else {
+            queue.push_back((nodes[0].id.clone(), initial_payload.clone()));
+        }
+    }
+
+    let mut steps = Vec::new();
+    let mut node_outputs: HashMap<String, Value> = HashMap::new();
+    let mut last_output = initial_payload;
+
+    while let Some((node_id, input_payload)) = queue.pop_front() {
+        if steps.len() >= MAX_EXECUTION_STEPS {
+            let err_msg = format!(
+                "Execution aborted: exceeded maximum step limit ({MAX_EXECUTION_STEPS}), possible cycle"
+            );
+            return ExecutionSummary {
+                status: "error".to_string(),
+                stopped_early: false,
+                stopped_at: Some(node_id),
+                error: Some(err_msg),
+                final_output: last_output,
+                steps,
+            };
+        }
+
+        let Some(node) = node_map.get(node_id.as_str()).copied() else {
+            continue;
+        };
+
         let started = Instant::now();
         let display_name = if node.name.trim().is_empty() {
             node.node_type.as_str().to_string()
@@ -78,38 +198,65 @@ pub async fn execute_workflow(
             node.name.clone()
         };
 
-        match execute_single_node(client, node, payload.clone()).await {
-            Ok(NodeOutcome::Continue { output, detail }) => {
-                payload = output.clone();
-                steps.push(StepResult {
-                    node_id: node.id.clone(),
-                    node_type: node.node_type.as_str().to_string(),
-                    node_name: display_name,
-                    status: "ok".to_string(),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    detail,
-                    output,
-                });
-            }
-            Ok(NodeOutcome::StopEarly { output, detail }) => {
-                payload = output.clone();
-                steps.push(StepResult {
-                    node_id: node.id.clone(),
-                    node_type: node.node_type.as_str().to_string(),
-                    node_name: display_name,
-                    status: "stopped".to_string(),
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    detail: Some(detail),
-                    output,
-                });
-                return ExecutionSummary {
-                    status: "success".to_string(),
-                    stopped_early: true,
-                    stopped_at: Some(node.id.clone()),
-                    error: None,
-                    final_output: payload,
-                    steps,
+        match execute_single_node(client, node, &input_payload, &node_outputs).await {
+            Ok(outcome) => {
+                let output = outcome.output;
+                let selected_port = outcome.port;
+                let branch_label = if selected_port == "main" {
+                    None
+                } else {
+                    Some(selected_port.clone())
                 };
+
+                node_outputs.insert(node.id.clone(), output.clone());
+                last_output = output.clone();
+
+                let next_edges: Vec<&&WorkflowConnection> = outgoing
+                    .get(node.id.as_str())
+                    .map(|edges| {
+                        edges
+                            .iter()
+                            .filter(|e| e.from_port == selected_port)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                // Preserve legacy early-stop indicator if an if_condition evaluates false with no false-branch wired
+                let stopped_here = node.node_type == NodeType::IfCondition
+                    && selected_port == "false"
+                    && next_edges.is_empty()
+                    && queue.is_empty();
+
+                steps.push(StepResult {
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.as_str().to_string(),
+                    node_name: display_name,
+                    status: if stopped_here {
+                        "stopped".to_string()
+                    } else {
+                        "ok".to_string()
+                    },
+                    branch: branch_label,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    detail: outcome.detail,
+                    input: input_payload,
+                    output: output.clone(),
+                });
+
+                if stopped_here {
+                    return ExecutionSummary {
+                        status: "success".to_string(),
+                        stopped_early: true,
+                        stopped_at: Some(node.id.clone()),
+                        error: None,
+                        final_output: last_output,
+                        steps,
+                    };
+                }
+
+                for edge in next_edges {
+                    queue.push_back((edge.to.clone(), output.clone()));
+                }
             }
             Err(err_msg) => {
                 steps.push(StepResult {
@@ -117,16 +264,19 @@ pub async fn execute_workflow(
                     node_type: node.node_type.as_str().to_string(),
                     node_name: display_name,
                     status: "error".to_string(),
+                    branch: None,
                     duration_ms: started.elapsed().as_millis() as u64,
                     detail: Some(err_msg.clone()),
+                    input: input_payload,
                     output: json!({ "error": err_msg }),
                 });
+
                 return ExecutionSummary {
                     status: "error".to_string(),
                     stopped_early: false,
                     stopped_at: Some(node.id.clone()),
                     error: Some(err_msg),
-                    final_output: payload,
+                    final_output: last_output,
                     steps,
                 };
             }
@@ -138,33 +288,38 @@ pub async fn execute_workflow(
         stopped_early: false,
         stopped_at: None,
         error: None,
-        final_output: payload,
+        final_output: last_output,
         steps,
     }
 }
 
-enum NodeOutcome {
-    Continue {
-        output: Value,
-        detail: Option<String>,
-    },
-    StopEarly {
-        output: Value,
-        detail: String,
-    },
+struct NodeOutcome {
+    output: Value,
+    port: String,
+    detail: Option<String>,
 }
 
 async fn execute_single_node(
     client: &reqwest::Client,
     node: &WorkflowNode,
-    payload: Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
 ) -> Result<NodeOutcome, String> {
     match node.node_type {
-        NodeType::HttpRequest => run_http_request(client, &node.config, &payload).await,
-        NodeType::SetJson => run_set_json(&node.config, payload),
-        NodeType::IfCondition => run_if_condition(&node.config, payload),
-        NodeType::WebhookForward => run_webhook_forward(client, &node.config, payload).await,
-        NodeType::Log => run_log(&node.id, &node.config, payload),
+        NodeType::WebhookTrigger => Ok(NodeOutcome {
+            output: payload.clone(),
+            port: "main".to_string(),
+            detail: Some("Triggered via webhook".to_string()),
+        }),
+        NodeType::HttpRequest => run_http_request(client, &node.config, payload, node_outputs).await,
+        NodeType::SetJson => run_set_json(&node.config, payload, node_outputs),
+        NodeType::IfCondition => run_if_condition(&node.config, payload, node_outputs),
+        NodeType::Switch => run_switch(&node.config, payload, node_outputs),
+        NodeType::Delay => run_delay(&node.config, payload).await,
+        NodeType::WebhookForward => {
+            run_webhook_forward(client, &node.config, payload, node_outputs).await
+        }
+        NodeType::Log => run_log(&node.id, &node.config, payload, node_outputs),
     }
 }
 
@@ -172,6 +327,7 @@ async fn run_http_request(
     client: &reqwest::Client,
     config: &Value,
     payload: &Value,
+    node_outputs: &HashMap<String, Value>,
 ) -> Result<NodeOutcome, String> {
     let method_str = config
         .get("method")
@@ -184,29 +340,33 @@ async fn run_http_request(
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| "http_request requires a 'url' field".to_string())?;
-    let url = interpolate_str(raw_url, payload).trim().to_string();
+    let url = interpolate_str(raw_url, payload, node_outputs)
+        .trim()
+        .to_string();
     validate_http_url(&url)?;
 
     let mut req = match method_str.as_str() {
         "GET" => client.get(&url),
         "POST" => client.post(&url),
         "PUT" => client.put(&url),
+        "PATCH" => client.patch(&url),
+        "DELETE" => client.delete(&url),
         other => {
             return Err(format!(
-                "Unsupported HTTP method '{other}' (allowed: GET, POST, PUT)"
+                "Unsupported HTTP method '{other}' (allowed: GET, POST, PUT, PATCH, DELETE)"
             ))
         }
     };
 
-    let headers = build_headers(config.get("headers"), payload)?;
+    let headers = build_headers(config.get("headers"), payload, node_outputs)?;
     if !headers.is_empty() {
         req = req.headers(headers);
     }
 
-    if matches!(method_str.as_str(), "POST" | "PUT") {
+    if matches!(method_str.as_str(), "POST" | "PUT" | "PATCH") {
         if let Some(body_cfg) = config.get("body") {
             if !body_cfg.is_null() {
-                let interpolated = interpolate_value(body_cfg, payload);
+                let interpolated = interpolate_value(body_cfg, payload, node_outputs);
                 match interpolated {
                     Value::String(s) => {
                         let trimmed = s.trim();
@@ -256,30 +416,46 @@ async fn run_http_request(
         })
     };
 
-    Ok(NodeOutcome::Continue {
+    Ok(NodeOutcome {
         output,
+        port: "main".to_string(),
         detail: Some(format!("{method_str} {url} -> {}", status.as_u16())),
     })
 }
 
-fn run_set_json(config: &Value, payload: Value) -> Result<NodeOutcome, String> {
+fn run_set_json(
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Result<NodeOutcome, String> {
     let raw_fields = config
         .get("fields")
         .ok_or_else(|| "set_json requires a 'fields' JSON object".to_string())?;
 
-    let interpolated = interpolate_value(raw_fields, &payload);
+    let mode = config
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("merge")
+        .trim()
+        .to_lowercase();
+
+    let interpolated = interpolate_value(raw_fields, payload, node_outputs);
     let updates = interpolated
         .as_object()
         .ok_or_else(|| "set_json 'fields' must be a JSON object".to_string())?;
 
     let updated_count = updates.len();
-    let mut map = match payload {
-        Value::Object(existing) => existing,
-        Value::Null => Map::new(),
-        other => {
-            let mut m = Map::new();
-            m.insert("input".to_string(), other);
-            m
+    let mut map = if mode == "replace" {
+        Map::new()
+    } else {
+        match payload {
+            Value::Object(existing) => existing.clone(),
+            Value::Null => Map::new(),
+            other => {
+                let mut m = Map::new();
+                m.insert("input".to_string(), other.clone());
+                m
+            }
         }
     };
 
@@ -287,13 +463,18 @@ fn run_set_json(config: &Value, payload: Value) -> Result<NodeOutcome, String> {
         map.insert(k.clone(), v.clone());
     }
 
-    Ok(NodeOutcome::Continue {
+    Ok(NodeOutcome {
         output: Value::Object(map),
-        detail: Some(format!("Set {updated_count} field(s)")),
+        port: "main".to_string(),
+        detail: Some(format!("{mode} {updated_count} field(s)")),
     })
 }
 
-fn run_if_condition(config: &Value, payload: Value) -> Result<NodeOutcome, String> {
+fn run_if_condition(
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Result<NodeOutcome, String> {
     let field = config
         .get("field")
         .and_then(Value::as_str)
@@ -310,16 +491,18 @@ fn run_if_condition(config: &Value, payload: Value) -> Result<NodeOutcome, Strin
 
     let expected = config
         .get("value")
-        .map(|v| interpolate_value(v, &payload))
+        .map(|v| interpolate_value(v, payload, node_outputs))
         .unwrap_or(Value::Null);
 
-    let actual = lookup_path(&payload, field);
+    let actual = resolve_expression_path(field, payload, node_outputs);
 
     let matched = match operator.as_str() {
         "exists" => actual.is_some_and(|v| !v.is_null()),
         "not_exists" => actual.is_none_or(|v| v.is_null()),
         "equals" => actual.is_some_and(|v| values_equal(v, &expected)),
         "not_equals" => !actual.is_some_and(|v| values_equal(v, &expected)),
+        "gt" => compare_numbers(actual, &expected).is_some_and(|ord| ord.is_gt()),
+        "lt" => compare_numbers(actual, &expected).is_some_and(|ord| ord.is_lt()),
         "contains" => match actual {
             Some(Value::String(haystack)) => {
                 let needle = value_to_scalar_string(&expected);
@@ -331,33 +514,81 @@ fn run_if_condition(config: &Value, payload: Value) -> Result<NodeOutcome, Strin
         other => return Err(format!("Unsupported if_condition operator '{other}'")),
     };
 
-    if matched {
-        Ok(NodeOutcome::Continue {
-            output: payload,
-            detail: Some(format!("Condition '{field} {operator}' matched")),
-        })
-    } else {
-        Ok(NodeOutcome::StopEarly {
-            output: payload,
-            detail: format!("Condition '{field} {operator}' evaluated false; stopped early"),
-        })
+    let port = if matched { "true" } else { "false" }.to_string();
+    Ok(NodeOutcome {
+        output: payload.clone(),
+        detail: Some(format!("'{field} {operator}' -> {port}")),
+        port,
+    })
+}
+
+fn run_switch(
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Result<NodeOutcome, String> {
+    let field = config
+        .get("field")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "switch requires a non-empty 'field'".to_string())?;
+
+    let actual = resolve_expression_path(field, payload, node_outputs);
+    let cases = config
+        .get("cases")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut matched_port = "default".to_string();
+    for (idx, case_val) in cases.iter().enumerate() {
+        let expected = case_val.get("value").unwrap_or(case_val);
+        let expected_interp = interpolate_value(expected, payload, node_outputs);
+        if actual.is_some_and(|v| values_equal(v, &expected_interp)) {
+            matched_port = format!("case_{idx}");
+            break;
+        }
     }
+
+    Ok(NodeOutcome {
+        output: payload.clone(),
+        detail: Some(format!("Switch '{field}' -> {matched_port}")),
+        port: matched_port,
+    })
+}
+
+async fn run_delay(config: &Value, payload: &Value) -> Result<NodeOutcome, String> {
+    let ms = config
+        .get("ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(500)
+        .min(MAX_DELAY_MS);
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    Ok(NodeOutcome {
+        output: payload.clone(),
+        port: "main".to_string(),
+        detail: Some(format!("Waited {ms}ms")),
+    })
 }
 
 async fn run_webhook_forward(
     client: &reqwest::Client,
     config: &Value,
-    payload: Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
 ) -> Result<NodeOutcome, String> {
     let raw_url = config
         .get("url")
         .and_then(Value::as_str)
         .ok_or_else(|| "webhook_forward requires a 'url' field".to_string())?;
-    let url = interpolate_str(raw_url, &payload).trim().to_string();
+    let url = interpolate_str(raw_url, payload, node_outputs)
+        .trim()
+        .to_string();
     validate_http_url(&url)?;
 
-    let mut req = client.post(&url).json(&payload);
-    let headers = build_headers(config.get("headers"), &payload)?;
+    let mut req = client.post(&url).json(payload);
+    let headers = build_headers(config.get("headers"), payload, node_outputs)?;
     if !headers.is_empty() {
         req = req.headers(headers);
     }
@@ -377,28 +608,35 @@ async fn run_webhook_forward(
         ));
     }
 
-    Ok(NodeOutcome::Continue {
-        output: payload,
+    Ok(NodeOutcome {
+        output: payload.clone(),
+        port: "main".to_string(),
         detail: Some(format!("Forwarded POST {url} -> {}", status.as_u16())),
     })
 }
 
-fn run_log(node_id: &str, config: &Value, payload: Value) -> Result<NodeOutcome, String> {
+fn run_log(
+    node_id: &str,
+    config: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Result<NodeOutcome, String> {
     let prefix = config
         .get("message")
         .and_then(Value::as_str)
-        .map(|m| interpolate_str(m, &payload))
+        .map(|m| interpolate_str(m, payload, node_outputs))
         .unwrap_or_default();
 
-    let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
+    let serialized = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_string());
     if prefix.trim().is_empty() {
         println!("[rust-flow][node:{node_id}] {serialized}");
     } else {
         println!("[rust-flow][node:{node_id}] {prefix}: {serialized}");
     }
 
-    Ok(NodeOutcome::Continue {
-        output: payload,
+    Ok(NodeOutcome {
+        output: payload.clone(),
+        port: "main".to_string(),
         detail: Some(if prefix.trim().is_empty() {
             "Logged payload to stdout".to_string()
         } else {
@@ -407,7 +645,11 @@ fn run_log(node_id: &str, config: &Value, payload: Value) -> Result<NodeOutcome,
     })
 }
 
-fn build_headers(raw_headers: Option<&Value>, payload: &Value) -> Result<HeaderMap, String> {
+fn build_headers(
+    raw_headers: Option<&Value>,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::new();
     let Some(val) = raw_headers else {
         return Ok(map);
@@ -423,7 +665,7 @@ fn build_headers(raw_headers: Option<&Value>, payload: &Value) -> Result<HeaderM
         let header_name = HeaderName::from_bytes(k.trim().as_bytes())
             .map_err(|e| format!("Invalid header name '{k}': {e}"))?;
         let raw_val = value_to_scalar_string(v);
-        let interpolated = interpolate_str(&raw_val, payload);
+        let interpolated = interpolate_str(&raw_val, payload, node_outputs);
         let header_val = HeaderValue::from_str(interpolated.trim())
             .map_err(|e| format!("Invalid header value for '{k}': {e}"))?;
         map.insert(header_name, header_val);
@@ -435,12 +677,18 @@ fn validate_http_url(url: &str) -> Result<(), String> {
     if url.starts_with("http://") || url.starts_with("https://") {
         Ok(())
     } else {
-        Err(format!("URL must start with http:// or https:// (got '{url}')"))
+        Err(format!(
+            "URL must start with http:// or https:// (got '{url}')"
+        ))
     }
 }
 
-/// Replaces `{{path}}` placeholders in `template` using values looked up from `payload`.
-pub fn interpolate_str(template: &str, payload: &Value) -> String {
+/// Replaces `{{path}}` and `{{$node.<id>.<path>}}` placeholders in `template`.
+pub fn interpolate_str(
+    template: &str,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> String {
     let mut result = String::with_capacity(template.len());
     let mut rest = template;
 
@@ -449,8 +697,7 @@ pub fn interpolate_str(template: &str, payload: &Value) -> String {
         let after_open = &rest[start + 2..];
         if let Some(end) = after_open.find("}}") {
             let key = after_open[..end].trim();
-            let normalized = key.strip_prefix("$json.").unwrap_or(key);
-            if let Some(val) = lookup_path(payload, normalized) {
+            if let Some(val) = resolve_expression_path(key, payload, node_outputs) {
                 result.push_str(&value_to_scalar_string(val));
             }
             rest = &after_open[end + 2..];
@@ -463,19 +710,46 @@ pub fn interpolate_str(template: &str, payload: &Value) -> String {
     result
 }
 
-pub fn interpolate_value(val: &Value, payload: &Value) -> Value {
+pub fn interpolate_value(
+    val: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+) -> Value {
     match val {
-        Value::String(s) => Value::String(interpolate_str(s, payload)),
-        Value::Array(arr) => Value::Array(arr.iter().map(|v| interpolate_value(v, payload)).collect()),
+        Value::String(s) => Value::String(interpolate_str(s, payload, node_outputs)),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| interpolate_value(v, payload, node_outputs))
+                .collect(),
+        ),
         Value::Object(obj) => {
             let mut next = Map::with_capacity(obj.len());
             for (k, v) in obj {
-                next.insert(k.clone(), interpolate_value(v, payload));
+                next.insert(k.clone(), interpolate_value(v, payload, node_outputs));
             }
             Value::Object(next)
         }
         other => other.clone(),
     }
+}
+
+fn resolve_expression_path<'a>(
+    expr: &str,
+    payload: &'a Value,
+    node_outputs: &'a HashMap<String, Value>,
+) -> Option<&'a Value> {
+    if let Some(rest) = expr.strip_prefix("$node.") {
+        let mut parts = rest.splitn(2, '.');
+        let target_id = parts.next()?.trim();
+        let node_val = node_outputs.get(target_id)?;
+        return match parts.next() {
+            Some(subpath) if !subpath.trim().is_empty() => lookup_path(node_val, subpath),
+            _ => Some(node_val),
+        };
+    }
+
+    let normalized = expr.strip_prefix("$json.").unwrap_or(expr);
+    lookup_path(payload, normalized)
 }
 
 pub fn lookup_path<'a>(payload: &'a Value, path: &str) -> Option<&'a Value> {
@@ -493,6 +767,20 @@ pub fn lookup_path<'a>(payload: &'a Value, path: &str) -> Option<&'a Value> {
         }
     }
     Some(current)
+}
+
+fn compare_numbers(actual: Option<&Value>, expected: &Value) -> Option<std::cmp::Ordering> {
+    let a = match actual? {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    let b = match expected {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    a.partial_cmp(&b)
 }
 
 fn values_equal(actual: &Value, expected: &Value) -> bool {
@@ -533,88 +821,173 @@ fn truncate_str(s: &str, max_len: usize) -> String {
 mod tests {
     use super::*;
 
+    fn mk_node(id: &str, node_type: NodeType, name: &str, config: Value) -> WorkflowNode {
+        WorkflowNode {
+            id: id.into(),
+            node_type,
+            name: name.into(),
+            x: 0.0,
+            y: 0.0,
+            config,
+        }
+    }
+
     #[test]
-    fn interpolates_nested_fields() {
+    fn interpolates_nested_and_cross_node_fields() {
         let payload = json!({
             "user": { "name": "Ada", "id": 42 },
             "tags": ["rust", "flow"]
         });
+        let mut node_outputs = HashMap::new();
+        node_outputs.insert("fetch".to_string(), json!({ "token": "abc123" }));
+
         assert_eq!(
-            interpolate_str("https://api.example.com/u/{{user.id}}/{{user.name}}", &payload),
-            "https://api.example.com/u/42/Ada"
+            interpolate_str(
+                "https://api.example.com/u/{{user.id}}/{{user.name}}?t={{$node.fetch.token}}",
+                &payload,
+                &node_outputs
+            ),
+            "https://api.example.com/u/42/Ada?t=abc123"
         );
-        assert_eq!(interpolate_str("tag={{tags.0}}", &payload), "tag=rust");
-        assert_eq!(interpolate_str("missing={{nope}}", &payload), "missing=");
+        assert_eq!(
+            interpolate_str("tag={{tags.0}}", &payload, &node_outputs),
+            "tag=rust"
+        );
+        assert_eq!(
+            interpolate_str("missing={{nope}}", &payload, &node_outputs),
+            "missing="
+        );
     }
 
     #[tokio::test]
-    async fn executes_set_json_if_condition_and_log() {
+    async fn routes_true_and_false_branches() {
         let client = reqwest::Client::new();
         let nodes = vec![
-            WorkflowNode {
-                id: "n1".into(),
-                node_type: NodeType::SetJson,
-                name: "Enrich".into(),
-                config: json!({
-                    "fields": {
-                        "greeting": "Hello {{name}}",
-                        "active": true
-                    }
-                }),
+            mk_node("t1", NodeType::WebhookTrigger, "Trigger", json!({})),
+            mk_node(
+                "if1",
+                NodeType::IfCondition,
+                "Is Pro?",
+                json!({ "field": "plan", "operator": "equals", "value": "pro" }),
+            ),
+            mk_node(
+                "yes1",
+                NodeType::SetJson,
+                "Pro Tag",
+                json!({ "fields": { "tier": "vip" } }),
+            ),
+            mk_node(
+                "no1",
+                NodeType::SetJson,
+                "Free Tag",
+                json!({ "fields": { "tier": "starter" } }),
+            ),
+        ];
+        let connections = vec![
+            WorkflowConnection {
+                id: "c1".into(),
+                from: "t1".into(),
+                from_port: "main".into(),
+                to: "if1".into(),
             },
-            WorkflowNode {
-                id: "n2".into(),
-                node_type: NodeType::IfCondition,
-                name: "Check active".into(),
-                config: json!({
-                    "field": "active",
-                    "operator": "equals",
-                    "value": true
-                }),
+            WorkflowConnection {
+                id: "c2".into(),
+                from: "if1".into(),
+                from_port: "true".into(),
+                to: "yes1".into(),
             },
-            WorkflowNode {
-                id: "n3".into(),
-                node_type: NodeType::Log,
-                name: "Print".into(),
-                config: json!({ "message": "Audit" }),
+            WorkflowConnection {
+                id: "c3".into(),
+                from: "if1".into(),
+                from_port: "false".into(),
+                to: "no1".into(),
             },
         ];
 
-        let summary = execute_workflow(&client, &nodes, json!({ "name": "Grace" })).await;
-        assert_eq!(summary.status, "success");
-        assert!(!summary.stopped_early);
-        assert_eq!(summary.steps.len(), 3);
-        assert_eq!(summary.final_output["greeting"], "Hello Grace");
-        assert_eq!(summary.final_output["active"], true);
+        let pro_run = execute_workflow(&client, &nodes, &connections, json!({ "plan": "pro" })).await;
+        assert_eq!(pro_run.status, "success");
+        assert!(!pro_run.stopped_early);
+        assert_eq!(pro_run.final_output["tier"], "vip");
+        assert_eq!(pro_run.steps.len(), 3);
+
+        let free_run =
+            execute_workflow(&client, &nodes, &connections, json!({ "plan": "free" })).await;
+        assert_eq!(free_run.status, "success");
+        assert!(!free_run.stopped_early);
+        assert_eq!(free_run.final_output["tier"], "starter");
+        assert_eq!(free_run.steps.len(), 3);
     }
 
     #[tokio::test]
-    async fn stops_early_when_condition_is_false() {
+    async fn routes_switch_cases_and_default() {
         let client = reqwest::Client::new();
         let nodes = vec![
-            WorkflowNode {
-                id: "n1".into(),
-                node_type: NodeType::IfCondition,
-                name: "Gate".into(),
-                config: json!({
-                    "field": "plan",
-                    "operator": "equals",
-                    "value": "pro"
+            mk_node(
+                "sw",
+                NodeType::Switch,
+                "Route Event",
+                json!({
+                    "field": "event",
+                    "cases": [
+                        { "value": "signup" },
+                        { "value": "cancel" }
+                    ]
                 }),
+            ),
+            mk_node(
+                "s0",
+                NodeType::SetJson,
+                "On Signup",
+                json!({ "fields": { "routed": "signup" } }),
+            ),
+            mk_node(
+                "sd",
+                NodeType::SetJson,
+                "On Other",
+                json!({ "fields": { "routed": "default" } }),
+            ),
+        ];
+        let connections = vec![
+            WorkflowConnection {
+                id: "c1".into(),
+                from: "sw".into(),
+                from_port: "case_0".into(),
+                to: "s0".into(),
             },
-            WorkflowNode {
-                id: "n2".into(),
-                node_type: NodeType::SetJson,
-                name: "Should skip".into(),
-                config: json!({ "fields": { "reached": true } }),
+            WorkflowConnection {
+                id: "c2".into(),
+                from: "sw".into(),
+                from_port: "default".into(),
+                to: "sd".into(),
             },
         ];
 
-        let summary = execute_workflow(&client, &nodes, json!({ "plan": "free" })).await;
+        let res = execute_workflow(&client, &nodes, &connections, json!({ "event": "other" })).await;
+        assert_eq!(res.final_output["routed"], "default");
+    }
+
+    #[tokio::test]
+    async fn legacy_linear_fallback_stops_early_when_false() {
+        let client = reqwest::Client::new();
+        let nodes = vec![
+            mk_node(
+                "n1",
+                NodeType::IfCondition,
+                "Gate",
+                json!({ "field": "plan", "operator": "equals", "value": "pro" }),
+            ),
+            mk_node(
+                "n2",
+                NodeType::SetJson,
+                "Should skip",
+                json!({ "fields": { "reached": true } }),
+            ),
+        ];
+
+        let summary = execute_workflow(&client, &nodes, &[], json!({ "plan": "free" })).await;
         assert_eq!(summary.status, "success");
         assert!(summary.stopped_early);
         assert_eq!(summary.stopped_at.as_deref(), Some("n1"));
         assert_eq!(summary.steps.len(), 1);
-        assert!(summary.final_output.get("reached").is_none());
     }
 }
