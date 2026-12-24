@@ -3,10 +3,20 @@ services:
     name: rust-flow
     runtime: docker
     plan: free
+    region: oregon
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     envVars:
       - key: PORT
         value: "8080"
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: rust-flow-db
+          property: connectionString
+
+databases:
+  - name: rust-flow-db
+    databaseName: rust_flow
+    user: rust_flow
+    plan: free
+    region: oregon
