@@ -314,6 +314,113 @@ pub fn execute_workflow_graph<'a>(
 
             let started = Instant::now();
 
+            // Pinned mock data short-circuits execution deterministically for debugging
+            if let Some(pinned) = &node.pinned_data {
+                if !pinned.is_null() {
+                    let output = pinned.clone();
+                    node_outputs.insert(node.id.clone(), output.clone());
+                    last_output = output.clone();
+                    let step = StepResult {
+                        node_id: node.id.clone(),
+                        node_type: node.node_type.as_str().to_string(),
+                        node_name: display_name,
+                        status: "ok".to_string(),
+                        branch: Some("pinned".to_string()),
+                        attempts: 1,
+                        duration_ms: 0,
+                        detail: Some("Pinned mock data returned (live execution skipped)".to_string()),
+                        input: input_payload,
+                        output: output.clone(),
+                    };
+                    emit_node_finished(live, &step);
+                    steps.push(step);
+                    if let Some(edges) = outgoing.get(node.id.as_str()) {
+                        for edge in edges {
+                            queue.push_back((edge.to.clone(), output.clone()));
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // Human Approval / Resumable Wait node: saves pending approval checkpoint in Postgres
+            if node.node_type == NodeType::WaitApproval {
+                let title = interpolate_str(
+                    node.config
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Approval Required"),
+                    &input_payload,
+                    &node_outputs,
+                    vars,
+                );
+                let message = interpolate_str(
+                    node.config
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Review payload before continuing downstream automation."),
+                    &input_payload,
+                    &node_outputs,
+                    vars,
+                );
+                let next_targets: Vec<String> = outgoing
+                    .get(node.id.as_str())
+                    .map(|edges| edges.iter().map(|e| e.to.clone()).collect())
+                    .unwrap_or_default();
+
+                if let Some((ctx, exec_id)) = live {
+                    let approval_id = Uuid::new_v4();
+                    let checkpoint = json!({
+                        "next_targets": next_targets,
+                        "payload": input_payload,
+                    });
+                    let _ = sqlx::query(
+                        r#"
+                        INSERT INTO execution_approvals
+                            (id, execution_id, workflow_id, workspace_id, node_id, title, message, status, payload, checkpoint)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9)
+                        "#,
+                    )
+                    .bind(approval_id)
+                    .bind(exec_id)
+                    .bind(ctx.workflow_id)
+                    .bind(ctx.workspace_id)
+                    .bind(&node.id)
+                    .bind(&title)
+                    .bind(&message)
+                    .bind(&input_payload)
+                    .bind(&checkpoint)
+                    .execute(&ctx.db)
+                    .await;
+                    logs.push(format!("[approval] execution paused at node={} ({title})", node.id));
+                }
+
+                let step = StepResult {
+                    node_id: node.id.clone(),
+                    node_type: node.node_type.as_str().to_string(),
+                    node_name: display_name,
+                    status: "waiting_approval".to_string(),
+                    branch: Some("pending".to_string()),
+                    attempts: 1,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    detail: Some(format!("Paused awaiting human approval: {title}")),
+                    input: input_payload.clone(),
+                    output: json!({ "waiting_approval": true, "title": title, "payload": input_payload }),
+                };
+                emit_node_finished(live, &step);
+                steps.push(step);
+
+                return ExecutionSummary {
+                    status: "waiting_approval".to_string(),
+                    stopped_early: true,
+                    stopped_at: Some(node.id.clone()),
+                    error: None,
+                    final_output: input_payload,
+                    steps,
+                    logs,
+                };
+            }
+
             // Special handling for LoopItems node: executes downstream "loop" edges per batch, then routes to "done"
             if node.node_type == NodeType::LoopItems {
                 let loop_res = run_loop_items(
@@ -744,6 +851,8 @@ async fn execute_single_node(
         }
         NodeType::SetJson => run_set_json(&node.config, payload, node_outputs, vars),
         NodeType::CodeTransform => run_code_transform(&node.config, payload, node_outputs, vars),
+        NodeType::FilterSort => run_filter_sort(&node.config, payload),
+        NodeType::SplitOut => run_split_out(&node.config, payload),
         NodeType::IfCondition => run_if_condition(&node.config, payload, node_outputs, vars),
         NodeType::Switch => run_switch(&node.config, payload, node_outputs, vars),
         NodeType::Merge => Ok(NodeOutcome {
@@ -757,11 +866,26 @@ async fn execute_single_node(
             detail: Some("Loop complete".to_string()),
         }),
         NodeType::Delay => run_delay(&node.config, payload).await,
+        NodeType::WaitApproval => Ok(NodeOutcome {
+            output: payload.clone(),
+            port: "main".to_string(),
+            detail: Some("Approval passed".to_string()),
+        }),
+        NodeType::SubWorkflow => run_sub_workflow(ctx, &node.config, payload).await,
         NodeType::WebhookForward => {
             run_webhook_forward(ctx, http, node, payload, node_outputs, vars).await
         }
         NodeType::EmitEvent => run_emit_event(ctx, &node.config, payload, node_outputs, vars, logs).await,
         NodeType::DataTable => run_data_table(ctx, &node.config, payload, node_outputs, vars).await,
+        NodeType::VectorMemory => {
+            run_vector_memory(ctx, &node.config, payload, node_outputs, vars).await
+        }
+        NodeType::McpClient => {
+            run_mcp_client(ctx, http, node, payload, node_outputs, vars).await
+        }
+        NodeType::IntegrationAction => {
+            run_integration_action(ctx, http, node, payload, node_outputs, vars).await
+        }
         NodeType::AiAgent => {
             run_ai_wrapper(ctx, node, payload, node_outputs, vars, true, logs).await
         }
@@ -770,6 +894,599 @@ async fn execute_single_node(
         }
         NodeType::Log => run_log(&node.id, &node.config, payload, node_outputs, vars, logs),
     }
+}
+
+pub async fn resume_after_approval(
+    ctx: &ExecutionContext,
+    nodes: &[WorkflowNode],
+    connections: &[WorkflowConnection],
+    next_targets: &[String],
+    payload: Value,
+) -> ExecutionSummary {
+    let vars = load_workspace_variables(&ctx.db, ctx.workspace_id).await;
+    if next_targets.is_empty() {
+        return ExecutionSummary {
+            status: "success".to_string(),
+            stopped_early: false,
+            stopped_at: None,
+            error: None,
+            final_output: payload,
+            steps: Vec::new(),
+            logs: vec!["[approval] Approved; no further downstream nodes".to_string()],
+        };
+    }
+
+    // Build a synthetic subset starting directly at approved targets using full graph
+    let start_id = format!("__approved_resume_{}", Uuid::new_v4().simple());
+    let mut resume_nodes = Vec::with_capacity(nodes.len() + 1);
+    resume_nodes.push(WorkflowNode {
+        id: start_id.clone(),
+        node_type: NodeType::ManualTrigger,
+        name: "Approval Resumed".to_string(),
+        x: 0.0,
+        y: 0.0,
+        disabled: false,
+        notes: String::new(),
+        credential_id: None,
+        retry_on_fail: false,
+        max_retries: 0,
+        retry_delay_ms: 0,
+        continue_on_fail: false,
+        pinned_data: None,
+        config: json!({}),
+    });
+    for n in nodes {
+        // Keep only non-trigger nodes or keep node IDs intact while connecting synthetic resume trigger
+        let mut cloned = n.clone();
+        if matches!(
+            cloned.node_type,
+            NodeType::WebhookTrigger
+                | NodeType::ScheduleTrigger
+                | NodeType::ManualTrigger
+                | NodeType::EventTrigger
+        ) {
+            cloned.node_type = NodeType::Merge;
+        }
+        resume_nodes.push(cloned);
+    }
+    let mut resume_conns = connections.to_vec();
+    for (idx, t) in next_targets.iter().enumerate() {
+        resume_conns.push(WorkflowConnection {
+            id: format!("resume-edge-{idx}"),
+            from: start_id.clone(),
+            from_port: "main".to_string(),
+            to: t.clone(),
+        });
+    }
+
+    execute_workflow_graph(None, &ctx.http, &resume_nodes, &resume_conns, payload, &vars).await
+}
+
+fn run_filter_sort(cfg: &Value, payload: &Value) -> Result<NodeOutcome, String> {
+    let items_path = cfg
+        .get("items_path")
+        .and_then(Value::as_str)
+        .unwrap_or("items")
+        .trim();
+    let filter_field = cfg
+        .get("filter_field")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let filter_op = cfg
+        .get("filter_operator")
+        .and_then(Value::as_str)
+        .unwrap_or("exists");
+    let filter_val = cfg.get("filter_value").cloned().unwrap_or(Value::Null);
+    let sort_field = cfg
+        .get("sort_field")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let sort_dir = cfg
+        .get("sort_direction")
+        .and_then(Value::as_str)
+        .unwrap_or("asc");
+    let limit = cfg.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+
+    let raw_items: Vec<Value> = if items_path.is_empty() {
+        match payload {
+            Value::Array(arr) => arr.clone(),
+            other => vec![other.clone()],
+        }
+    } else {
+        match lookup_path(payload, items_path) {
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(other) => vec![other.clone()],
+            None => Vec::new(),
+        }
+    };
+
+    let mut filtered: Vec<Value> = raw_items
+        .into_iter()
+        .filter(|item| {
+            if filter_field.is_empty() {
+                return true;
+            }
+            let actual = lookup_path(item, filter_field);
+            match filter_op {
+                "equals" => actual.is_some_and(|v| values_equal(v, &filter_val)),
+                "not_equals" => !actual.is_some_and(|v| values_equal(v, &filter_val)),
+                "contains" => actual.is_some_and(|v| {
+                    value_to_scalar_string(v)
+                        .to_lowercase()
+                        .contains(&value_to_scalar_string(&filter_val).to_lowercase())
+                }),
+                "greater_than" => {
+                    compare_numbers(actual, &filter_val) == Some(std::cmp::Ordering::Greater)
+                }
+                "less_than" => {
+                    compare_numbers(actual, &filter_val) == Some(std::cmp::Ordering::Less)
+                }
+                _ => actual.is_some_and(|v| !v.is_null()),
+            }
+        })
+        .collect();
+
+    if !sort_field.is_empty() {
+        filtered.sort_by(|a, b| {
+            let va = lookup_path(a, sort_field);
+            let vb = lookup_path(b, sort_field);
+            let ord = if let (Some(na), Some(nb)) = (
+                va.and_then(|x| x.as_f64()),
+                vb.and_then(|x| x.as_f64()),
+            ) {
+                na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal)
+            } else {
+                let sa = va.map(value_to_scalar_string).unwrap_or_default();
+                let sb = vb.map(value_to_scalar_string).unwrap_or_default();
+                sa.cmp(&sb)
+            };
+            if sort_dir.eq_ignore_ascii_case("desc") {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+
+    filtered.truncate(limit);
+    let count = filtered.len();
+    Ok(NodeOutcome {
+        output: json!({ "items": filtered, "count": count }),
+        port: "main".to_string(),
+        detail: Some(format!("Filtered/sorted -> {count} item(s)")),
+    })
+}
+
+fn run_split_out(cfg: &Value, payload: &Value) -> Result<NodeOutcome, String> {
+    let field_path = cfg
+        .get("field_path")
+        .and_then(Value::as_str)
+        .unwrap_or("items")
+        .trim();
+    let items: Vec<Value> = match lookup_path(payload, field_path) {
+        Some(Value::Array(arr)) => arr.clone(),
+        Some(other) => vec![other.clone()],
+        None => Vec::new(),
+    };
+    let count = items.len();
+    Ok(NodeOutcome {
+        output: json!({
+            "items": items,
+            "count": count,
+            "first": items.first().cloned().unwrap_or(Value::Null),
+        }),
+        port: "main".to_string(),
+        detail: Some(format!("Split out {count} item(s) from '{field_path}'")),
+    })
+}
+
+async fn run_sub_workflow(
+    ctx: Option<&ExecutionContext>,
+    cfg: &Value,
+    payload: &Value,
+) -> Result<NodeOutcome, String> {
+    let ctx = ctx.ok_or_else(|| "Sub-Workflow requires live database context".to_string())?;
+    let wf_str = cfg
+        .get("workflow_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let target_id = Uuid::parse_str(wf_str)
+        .map_err(|_| format!("Invalid target workflow_id '{wf_str}'"))?;
+
+    let depth = payload
+        .get("__sub_depth")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if depth >= 4 {
+        return Err("Sub-workflow recursion depth limit (4) reached".to_string());
+    }
+
+    let row: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT nodes, connections FROM workflows WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(target_id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&ctx.db)
+    .await
+    .map_err(|e| format!("Failed loading sub-workflow: {e}"))?;
+
+    let Some((nodes_val, conns_val)) = row else {
+        return Err(format!("Sub-workflow {target_id} not found in workspace"));
+    };
+
+    let sub_nodes: Vec<WorkflowNode> =
+        serde_json::from_value(nodes_val).map_err(|e| format!("Invalid sub-workflow nodes: {e}"))?;
+    let sub_conns: Vec<WorkflowConnection> =
+        serde_json::from_value(conns_val).map_err(|e| format!("Invalid sub-workflow edges: {e}"))?;
+
+    let mut sub_input = payload.clone();
+    if let Some(obj) = sub_input.as_object_mut() {
+        obj.insert("__sub_depth".to_string(), json!(depth + 1));
+    }
+
+    let vars = load_workspace_variables(&ctx.db, ctx.workspace_id).await;
+    let summary = execute_workflow_graph(
+        Some((ctx, Uuid::new_v4())),
+        &ctx.http,
+        &sub_nodes,
+        &sub_conns,
+        sub_input,
+        &vars,
+    )
+    .await;
+
+    if summary.status == "error" {
+        return Err(summary
+            .error
+            .unwrap_or_else(|| "Sub-workflow failed".to_string()));
+    }
+
+    Ok(NodeOutcome {
+        output: summary.final_output,
+        port: "main".to_string(),
+        detail: Some(format!(
+            "Sub-workflow {target_id} finished ({} step(s))",
+            summary.steps.len()
+        )),
+    })
+}
+
+fn tokenize_sparse(text: &str) -> HashMap<String, f64> {
+    let mut counts: HashMap<String, f64> = HashMap::new();
+    let mut total = 0.0;
+    for raw in text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+    {
+        *counts.entry(raw.to_string()).or_insert(0.0) += 1.0;
+        total += 1.0;
+    }
+    if total > 0.0 {
+        for v in counts.values_mut() {
+            *v /= total;
+        }
+    }
+    counts
+}
+
+fn sparse_cosine(a: &HashMap<String, f64>, b: &HashMap<String, f64>) -> f64 {
+    let mut dot = 0.0;
+    let mut norm_a = 0.0;
+    let mut norm_b = 0.0;
+    for (k, va) in a {
+        norm_a += va * va;
+        if let Some(vb) = b.get(k) {
+            dot += va * vb;
+        }
+    }
+    for vb in b.values() {
+        norm_b += vb * vb;
+    }
+    if norm_a == 0.0 || norm_b == 0.0 {
+        0.0
+    } else {
+        dot / (norm_a.sqrt() * norm_b.sqrt())
+    }
+}
+
+async fn run_vector_memory(
+    ctx: Option<&ExecutionContext>,
+    cfg: &Value,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Result<NodeOutcome, String> {
+    let ctx = ctx.ok_or_else(|| "Vector Memory node requires live database context".to_string())?;
+    let operation = cfg
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("query");
+    let namespace = interpolate_str(
+        cfg.get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("default"),
+        payload,
+        node_outputs,
+        vars,
+    );
+
+    match operation {
+        "upsert" => {
+            let content = interpolate_str(
+                cfg.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{{text}}"),
+                payload,
+                node_outputs,
+                vars,
+            );
+            let doc_key = interpolate_str(
+                cfg.get("doc_key")
+                    .and_then(Value::as_str)
+                    .unwrap_or("doc-{{$uuid}}"),
+                payload,
+                node_outputs,
+                vars,
+            );
+            let tokens = tokenize_sparse(&content);
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"
+                INSERT INTO vector_documents (id, workspace_id, namespace, doc_key, content, metadata, tokens)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                "#,
+            )
+            .bind(id)
+            .bind(ctx.workspace_id)
+            .bind(&namespace)
+            .bind(&doc_key)
+            .bind(&content)
+            .bind(payload)
+            .bind(json!(tokens))
+            .execute(&ctx.db)
+            .await
+            .map_err(|e| format!("Failed indexing vector document: {e}"))?;
+
+            Ok(NodeOutcome {
+                output: json!({ "indexed": true, "id": id, "namespace": namespace, "doc_key": doc_key }),
+                port: "main".to_string(),
+                detail: Some(format!("Indexed document '{doc_key}' in '{namespace}'")),
+            })
+        }
+        "clear" => {
+            let res = sqlx::query(
+                "DELETE FROM vector_documents WHERE workspace_id = $1 AND namespace = $2",
+            )
+            .bind(ctx.workspace_id)
+            .bind(&namespace)
+            .execute(&ctx.db)
+            .await
+            .map_err(|e| format!("Failed clearing namespace: {e}"))?;
+            Ok(NodeOutcome {
+                output: json!({ "cleared": res.rows_affected(), "namespace": namespace }),
+                port: "main".to_string(),
+                detail: Some(format!("Cleared {} document(s)", res.rows_affected())),
+            })
+        }
+        _ => {
+            let query_text = interpolate_str(
+                cfg.get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{{query}}"),
+                payload,
+                node_outputs,
+                vars,
+            );
+            let top_k = cfg.get("top_k").and_then(Value::as_u64).unwrap_or(4).clamp(1, 20) as usize;
+            let q_tokens = tokenize_sparse(&query_text);
+
+            let rows: Vec<(Uuid, String, String, Value, Value)> = sqlx::query_as(
+                r#"
+                SELECT id, doc_key, content, metadata, tokens
+                FROM vector_documents
+                WHERE workspace_id = $1 AND namespace = $2
+                ORDER BY created_at DESC
+                LIMIT 400
+                "#,
+            )
+            .bind(ctx.workspace_id)
+            .bind(&namespace)
+            .fetch_all(&ctx.db)
+            .await
+            .map_err(|e| format!("Failed querying vector memory: {e}"))?;
+
+            let mut scored: Vec<(f64, Value)> = rows
+                .into_iter()
+                .map(|(id, doc_key, content, metadata, tok_val)| {
+                    let doc_toks: HashMap<String, f64> =
+                        serde_json::from_value(tok_val).unwrap_or_default();
+                    let score = sparse_cosine(&q_tokens, &doc_toks);
+                    (
+                        score,
+                        json!({
+                            "id": id,
+                            "doc_key": doc_key,
+                            "score": (score * 1000.0).round() / 1000.0,
+                            "content": content,
+                            "metadata": metadata,
+                        }),
+                    )
+                })
+                .collect();
+
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let matches: Vec<Value> = scored.into_iter().take(top_k).map(|(_, v)| v).collect();
+            let context_text = matches
+                .iter()
+                .filter_map(|m| m.get("content").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n---\n");
+
+            Ok(NodeOutcome {
+                output: json!({
+                    "namespace": namespace,
+                    "query": query_text,
+                    "matches": matches,
+                    "context": context_text,
+                }),
+                port: "main".to_string(),
+                detail: Some(format!("Retrieved top {} vector match(es)", top_k)),
+            })
+        }
+    }
+}
+
+async fn run_mcp_client(
+    ctx: Option<&ExecutionContext>,
+    http: &reqwest::Client,
+    node: &WorkflowNode,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Result<NodeOutcome, String> {
+    let cfg = &node.config;
+    let endpoint = interpolate_str(
+        cfg.get("server_url")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        payload,
+        node_outputs,
+        vars,
+    );
+    validate_http_url(&endpoint)?;
+
+    let method_name = cfg
+        .get("rpc_method")
+        .and_then(Value::as_str)
+        .unwrap_or("tools/call");
+    let tool_name = interpolate_str(
+        cfg.get("tool_name")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        payload,
+        node_outputs,
+        vars,
+    );
+    let args = match cfg.get("arguments") {
+        Some(v) if !v.is_null() => interpolate_value(v, payload, node_outputs, vars),
+        _ => payload.clone(),
+    };
+
+    let rpc_params = if method_name == "tools/call" {
+        json!({ "name": tool_name, "arguments": args })
+    } else {
+        json!({})
+    };
+
+    let mut headers = HeaderMap::new();
+    if let (Some(ctx), Some(cred_id)) = (ctx, node.credential_id) {
+        if let Ok(Some((_, val))) = load_credential_map(&ctx.db, ctx.workspace_id, Some(cred_id)).await {
+            let map = credential_value_to_map(&val);
+            if let Some(tok) = map.get("api_key").or_else(|| map.get("token")) {
+                if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", tok.trim())) {
+                    headers.insert(HeaderName::from_static("authorization"), hv);
+                }
+            }
+        }
+    }
+
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": Uuid::new_v4().to_string(),
+        "method": method_name,
+        "params": rpc_params,
+    });
+
+    let resp = http
+        .post(&endpoint)
+        .headers(headers)
+        .json(&body)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("MCP request failed: {e}"))?;
+    let status = resp.status();
+    let parsed: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid MCP JSON-RPC response: {e}"))?;
+
+    if !status.is_success() {
+        return Err(format!("MCP server returned HTTP {}", status.as_u16()));
+    }
+    if let Some(err) = parsed.get("error") {
+        return Err(format!("MCP JSON-RPC error: {err}"));
+    }
+
+    Ok(NodeOutcome {
+        output: parsed.get("result").cloned().unwrap_or(parsed),
+        port: "main".to_string(),
+        detail: Some(format!("MCP {method_name} succeeded")),
+    })
+}
+
+fn credential_value_to_map(val: &Value) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Value::Object(obj) = val {
+        for (k, v) in obj {
+            map.insert(k.clone(), value_to_scalar_string(v));
+        }
+    }
+    map
+}
+
+async fn run_integration_action(
+    ctx: Option<&ExecutionContext>,
+    http: &reqwest::Client,
+    node: &WorkflowNode,
+    payload: &Value,
+    node_outputs: &HashMap<String, Value>,
+    vars: &HashMap<String, String>,
+) -> Result<NodeOutcome, String> {
+    let ctx = ctx.ok_or_else(|| "Integration node requires live database context".to_string())?;
+    let cfg = &node.config;
+    let integration_id = cfg
+        .get("integration_id")
+        .and_then(Value::as_str)
+        .unwrap_or("slack");
+    let operation_id = cfg
+        .get("operation_id")
+        .and_then(Value::as_str)
+        .unwrap_or("post_message");
+
+    let cred = match load_credential_map(&ctx.db, ctx.workspace_id, node.credential_id).await? {
+        Some((_, val)) => credential_value_to_map(&val),
+        None => HashMap::new(),
+    };
+
+    let custom_body = cfg
+        .get("body")
+        .map(|b| interpolate_value(b, payload, node_outputs, vars));
+    let path_params = cfg
+        .get("params")
+        .map(|p| interpolate_value(p, payload, node_outputs, vars))
+        .unwrap_or_else(|| json!({}));
+
+    let result = crate::integrations::execute_integration_operation(
+        http,
+        integration_id,
+        operation_id,
+        &cred,
+        payload,
+        custom_body.as_ref(),
+        &path_params,
+    )
+    .await?;
+
+    Ok(NodeOutcome {
+        output: result,
+        port: "main".to_string(),
+        detail: Some(format!("Executed {integration_id}.{operation_id}")),
+    })
 }
 
 async fn run_ai_wrapper(
@@ -1776,6 +2493,7 @@ mod tests {
             max_retries: 0,
             retry_delay_ms: 0,
             continue_on_fail: false,
+            pinned_data: None,
             config,
         }
     }
@@ -1898,5 +2616,49 @@ mod tests {
         assert_eq!(res.final_output["count"], 3);
         assert_eq!(res.final_output["results"].as_array().unwrap().len(), 3);
         assert_eq!(res.final_output["results"][0]["seen"], true);
+    }
+
+    #[tokio::test]
+    async fn filter_sort_and_pinned_data_work() {
+        let client = reqwest::Client::new();
+        let vars = HashMap::new();
+        let mut http_pinned = mk_node(
+            "h1",
+            NodeType::HttpRequest,
+            "Mocked API",
+            json!({ "url": "https://does-not-get-called.invalid" }),
+        );
+        http_pinned.pinned_data = Some(json!({
+            "rows": [
+                { "name": "Alpha", "score": 10 },
+                { "name": "Beta", "score": 95 },
+                { "name": "Gamma", "score": 60 }
+            ]
+        }));
+        let nodes = vec![
+            mk_node("t1", NodeType::ManualTrigger, "Start", json!({})),
+            http_pinned,
+            mk_node(
+                "f1",
+                NodeType::FilterSort,
+                "Top Leads",
+                json!({
+                    "items_path": "rows",
+                    "filter_field": "score",
+                    "filter_operator": "greater_than",
+                    "filter_value": 50,
+                    "sort_field": "score",
+                    "sort_direction": "desc"
+                }),
+            ),
+        ];
+        let conns = vec![
+            WorkflowConnection { id: "c1".into(), from: "t1".into(), from_port: "main".into(), to: "h1".into() },
+            WorkflowConnection { id: "c2".into(), from: "h1".into(), from_port: "main".into(), to: "f1".into() },
+        ];
+        let res = execute_workflow_graph(None, &client, &nodes, &conns, json!({}), &vars).await;
+        assert_eq!(res.status, "success");
+        assert_eq!(res.final_output["count"], 2);
+        assert_eq!(res.final_output["items"][0]["name"], "Beta");
     }
 }

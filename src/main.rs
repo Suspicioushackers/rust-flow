@@ -5,6 +5,7 @@ mod auth;
 mod billing;
 mod db;
 mod executor;
+mod integrations;
 mod models;
 mod scheduler;
 mod security;
@@ -42,10 +43,11 @@ use crate::{
         increment_execution_usage, load_usage_snapshot, load_workspace_plan_and_sub,
     },
     db::{decrypt_secret_json, encrypt_secret_json, init_schema_and_seed, mask_secret_json},
-    executor::{execute_and_record_workflow, ExecutionContext},
+    executor::{execute_and_record_workflow, resume_after_approval, ExecutionContext},
     models::{
-        CredentialSummary, DataRecordRow, DataTableRow, ExecutionRow, LiveEvent, NodeType,
-        VariableRow, WorkflowConnection, WorkflowNode, WorkflowRow,
+        ApprovalRequestRow, CredentialSummary, DataRecordRow, DataTableRow, ExecutionRow,
+        LiveEvent, NodeType, VariableRow, WorkflowConnection, WorkflowNode, WorkflowRow,
+        WorkflowVersionRow,
     },
 };
 
@@ -137,6 +139,10 @@ struct WorkflowPayload {
     connections: Vec<WorkflowConnection>,
     #[serde(default)]
     settings: Value,
+    #[serde(default)]
+    sticky_notes: Value,
+    #[serde(default)]
+    error_workflow_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,6 +247,11 @@ async fn main() {
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/profile", put(auth::update_profile))
+        .route("/api/auth/verify-email", post(auth::verify_email))
+        .route("/api/auth/forgot-password", post(auth::request_password_reset))
+        .route("/api/auth/reset-password", post(auth::complete_password_reset))
+        .route("/api/auth/account", delete(auth::delete_own_account))
         .route("/api/users", get(auth::list_users).post(auth::create_user))
         .route("/api/users/{id}/role", put(auth::update_user_role))
         .route("/api/users/{id}", delete(auth::delete_user))
@@ -275,6 +286,7 @@ async fn main() {
             "/api/security/sessions/revoke-others",
             post(security::revoke_other_sessions),
         )
+        .route("/api/security/export", get(export_workspace_data))
         .route("/api/gamification", get(security::get_gamification))
         .route("/api/ai/assist", post(ai_assist::ai_assistant))
         // Platform Owner Admin Dashboard
@@ -290,23 +302,32 @@ async fn main() {
         )
         // Dashboard
         .route("/api/dashboard", get(dashboard_stats))
-        // Workflows
+        // Workflows & Versions
         .route("/api/workflows", get(list_workflows).post(create_workflow))
+        .route("/api/workflows/import", post(import_workflow_json))
         .route(
             "/api/workflows/{id}",
             put(update_workflow).delete(delete_workflow),
         )
         .route("/api/workflows/{id}/toggle", post(toggle_workflow))
+        .route("/api/workflows/{id}/versions", get(list_workflow_versions))
+        .route(
+            "/api/workflows/{id}/versions/{ver}/rollback",
+            post(rollback_workflow_version),
+        )
         .route("/api/workflows/{id}/execute", post(execute_workflow_manual))
         .route("/api/workflows/{id}/executions", get(list_workflow_executions))
-        // Executions
+        // Executions & Human Approvals
         .route("/api/executions", get(list_all_executions))
         .route(
             "/api/executions/{id}",
             get(get_execution).delete(delete_execution),
         )
         .route("/api/executions/{id}/retry", post(retry_execution))
-        // Credentials
+        .route("/api/executions/{id}/approve", post(decide_execution_approval))
+        .route("/api/approvals", get(list_approvals))
+        // Integrations & Credentials
+        .route("/api/integrations", get(list_integrations))
         .route(
             "/api/credentials",
             get(list_credentials).post(create_credential),
@@ -315,6 +336,7 @@ async fn main() {
             "/api/credentials/{id}",
             put(update_credential).delete(delete_credential),
         )
+        .route("/api/credentials/{id}/test", post(test_credential))
         // Variables
         .route("/api/variables", get(list_variables).post(upsert_variable))
         .route("/api/variables/{id}", delete(delete_variable))
@@ -329,8 +351,8 @@ async fn main() {
             "/api/tables/{id}/rows/{row_id}",
             put(update_table_row).delete(delete_table_row),
         )
-        // Templates
-        .route("/api/templates", get(list_templates))
+        // Templates & Community Submissions
+        .route("/api/templates", get(list_templates).post(submit_community_template))
         .route("/api/templates/{id}/use", post(use_template))
         // Public Webhooks
         .route(
@@ -472,6 +494,7 @@ async fn list_workflows(
         r#"
         SELECT
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         FROM workflows
         WHERE workspace_id = $1
@@ -484,6 +507,31 @@ async fn list_workflows(
     .map_err(ApiError::internal)?;
 
     Ok(Json(rows))
+}
+
+async fn save_workflow_version_snapshot(
+    db: &PgPool,
+    wf: &WorkflowRow,
+    workspace_id: Uuid,
+    actor_email: &str,
+) {
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO workflow_versions (id, workflow_id, workspace_id, version, name, nodes, connections, sticky_notes, created_by_email)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(wf.id)
+    .bind(workspace_id)
+    .bind(wf.version)
+    .bind(&wf.name)
+    .bind(&wf.nodes)
+    .bind(&wf.connections)
+    .bind(&wf.sticky_notes)
+    .bind(actor_email)
+    .execute(db)
+    .await;
 }
 
 async fn create_workflow(
@@ -524,16 +572,22 @@ async fn create_workflow(
     } else {
         json!({})
     };
+    let sticky_notes = if payload.sticky_notes.is_array() {
+        payload.sticky_notes
+    } else {
+        json!([])
+    };
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
     let connections_json =
         serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
 
     let created = sqlx::query_as::<_, WorkflowRow>(
         r#"
-        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, sticky_notes, error_workflow_id, version, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, NOW())
         RETURNING
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
@@ -546,9 +600,13 @@ async fn create_workflow(
     .bind(nodes_json)
     .bind(connections_json)
     .bind(settings)
+    .bind(sticky_notes)
+    .bind(payload.error_workflow_id)
     .fetch_one(&state.db)
     .await
     .map_err(ApiError::internal)?;
+
+    save_workflow_version_snapshot(&state.db, &created, ctx.workspace_id, &ctx.user.email).await;
 
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -591,6 +649,11 @@ async fn update_workflow(
     } else {
         json!({})
     };
+    let sticky_notes = if payload.sticky_notes.is_array() {
+        payload.sticky_notes
+    } else {
+        json!([])
+    };
     let nodes_json = serde_json::to_value(&payload.nodes).map_err(ApiError::internal)?;
     let connections_json =
         serde_json::to_value(&payload.connections).map_err(ApiError::internal)?;
@@ -598,10 +661,12 @@ async fn update_workflow(
     let updated = sqlx::query_as::<_, WorkflowRow>(
         r#"
         UPDATE workflows
-        SET name = $3, description = $4, tags = $5, active = $6, nodes = $7, connections = $8, settings = $9, updated_at = NOW()
+        SET name = $3, description = $4, tags = $5, active = $6, nodes = $7, connections = $8, settings = $9,
+            sticky_notes = $10, error_workflow_id = $11, version = version + 1, updated_at = NOW()
         WHERE id = $1 AND workspace_id = $2
         RETURNING
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
@@ -614,11 +679,230 @@ async fn update_workflow(
     .bind(nodes_json)
     .bind(connections_json)
     .bind(settings)
+    .bind(sticky_notes)
+    .bind(payload.error_workflow_id)
     .fetch_optional(&state.db)
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Workflow not found"))?;
 
+    save_workflow_version_snapshot(&state.db, &updated, ctx.workspace_id, &ctx.user.email).await;
+
+    Ok(Json(updated))
+}
+
+async fn import_workflow_json(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(raw): Json<Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let name = raw
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Imported Workflow")
+        .trim()
+        .to_string();
+
+    // Detect either RustFlow format OR n8n exported workflow JSON (`nodes` array + object `connections`)
+    let mut nodes: Vec<WorkflowNode> = Vec::new();
+    let mut connections: Vec<WorkflowConnection> = Vec::new();
+
+    if let Ok(parsed_nodes) = serde_json::from_value::<Vec<WorkflowNode>>(
+        raw.get("nodes").cloned().unwrap_or_else(|| json!([])),
+    ) {
+        nodes = parsed_nodes;
+        if let Some(conns_val) = raw.get("connections") {
+            if let Ok(parsed_conns) = serde_json::from_value::<Vec<WorkflowConnection>>(conns_val.clone()) {
+                connections = parsed_conns;
+            }
+        }
+    } else if let Some(arr) = raw.get("nodes").and_then(Value::as_array) {
+        // Translate external n8n JSON nodes best-effort
+        let mut name_to_id = std::collections::HashMap::new();
+        for (i, n) in arr.iter().enumerate() {
+            let n_id = n
+                .get("id")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("imp_{i}"));
+            let n_name = n
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Imported Step")
+                .to_string();
+            name_to_id.insert(n_name.clone(), n_id.clone());
+            let raw_type = n.get("type").and_then(Value::as_str).unwrap_or("").to_lowercase();
+            let node_type = if raw_type.contains("webhook") {
+                NodeType::WebhookTrigger
+            } else if raw_type.contains("schedule") || raw_type.contains("cron") {
+                NodeType::ScheduleTrigger
+            } else if raw_type.contains("http") {
+                NodeType::HttpRequest
+            } else if raw_type.contains("if") {
+                NodeType::IfCondition
+            } else if raw_type.contains("switch") {
+                NodeType::Switch
+            } else if raw_type.contains("set") {
+                NodeType::SetJson
+            } else if raw_type.contains("code") || raw_type.contains("function") {
+                NodeType::CodeTransform
+            } else if raw_type.contains("agent") || raw_type.contains("langchain") {
+                NodeType::AiAgent
+            } else {
+                NodeType::Log
+            };
+            let pos = n.get("position").and_then(Value::as_array);
+            let x = pos.and_then(|p| p.first()).and_then(Value::as_f64).unwrap_or((i as f64) * 280.0 + 60.0);
+            let y = pos.and_then(|p| p.get(1)).and_then(Value::as_f64).unwrap_or(180.0);
+            nodes.push(WorkflowNode {
+                id: n_id,
+                node_type,
+                name: n_name,
+                x,
+                y,
+                disabled: n.get("disabled").and_then(Value::as_bool).unwrap_or(false),
+                notes: n.get("notes").and_then(Value::as_str).unwrap_or("").to_string(),
+                credential_id: None,
+                retry_on_fail: false,
+                max_retries: 0,
+                retry_delay_ms: 0,
+                continue_on_fail: false,
+                pinned_data: None,
+                config: n.get("parameters").cloned().unwrap_or_else(|| json!({})),
+            });
+        }
+        if let Some(conn_obj) = raw.get("connections").and_then(Value::as_object) {
+            let mut idx = 0;
+            for (src_name, branches) in conn_obj {
+                let Some(src_id) = name_to_id.get(src_name) else { continue };
+                if let Some(main_arr) = branches.get("main").and_then(Value::as_array) {
+                    for (branch_i, group) in main_arr.iter().enumerate() {
+                        if let Some(targets) = group.as_array() {
+                            for tgt in targets {
+                                if let Some(tgt_name) = tgt.get("node").and_then(Value::as_str) {
+                                    if let Some(tgt_id) = name_to_id.get(tgt_name) {
+                                        connections.push(WorkflowConnection {
+                                            id: format!("ic-{idx}"),
+                                            from: src_id.clone(),
+                                            from_port: if branch_i == 0 { "main".into() } else { format!("case_{branch_i}") },
+                                            to: tgt_id.clone(),
+                                        });
+                                        idx += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let id = Uuid::new_v4();
+    let sticky_notes = raw.get("sticky_notes").cloned().filter(Value::is_array).unwrap_or_else(|| json!([]));
+    let created = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, sticky_notes, error_workflow_id, version, updated_at)
+        VALUES ($1, $2, $3, 'Imported JSON workflow', '["imported"]'::jsonb, FALSE, $4, $5, '{}'::jsonb, $6, NULL, 1, NOW())
+        RETURNING
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(name)
+    .bind(serde_json::to_value(&nodes).map_err(ApiError::internal)?)
+    .bind(serde_json::to_value(&connections).map_err(ApiError::internal)?)
+    .bind(sticky_notes)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    save_workflow_version_snapshot(&state.db, &created, ctx.workspace_id, &ctx.user.email).await;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn list_workflow_versions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<WorkflowVersionRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let rows = sqlx::query_as::<_, WorkflowVersionRow>(
+        r#"
+        SELECT id, workflow_id, version, name, nodes, connections, sticky_notes, created_by_email,
+               to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM workflow_versions
+        WHERE workflow_id = $1 AND workspace_id = $2
+        ORDER BY version DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(rows))
+}
+
+async fn rollback_workflow_version(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, ver)): Path<(Uuid, i32)>,
+) -> Result<Json<WorkflowRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+    let snap: Option<WorkflowVersionRow> = sqlx::query_as(
+        r#"
+        SELECT id, workflow_id, version, name, nodes, connections, sticky_notes, created_by_email,
+               to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM workflow_versions
+        WHERE workflow_id = $1 AND workspace_id = $2 AND version = $3
+        ORDER BY created_at DESC LIMIT 1
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(ver)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some(snap) = snap else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Workflow version snapshot not found"));
+    };
+
+    let updated = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        UPDATE workflows
+        SET name = $3, nodes = $4, connections = $5, sticky_notes = $6, version = version + 1, updated_at = NOW()
+        WHERE id = $1 AND workspace_id = $2
+        RETURNING
+            id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .bind(&snap.name)
+    .bind(&snap.nodes)
+    .bind(&snap.connections)
+    .bind(&snap.sticky_notes)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    save_workflow_version_snapshot(&state.db, &updated, ctx.workspace_id, &ctx.user.email).await;
     Ok(Json(updated))
 }
 
@@ -641,6 +925,7 @@ async fn toggle_workflow(
             r#"
             SELECT
                 id, workspace_id, name, description, tags, active, nodes, connections, settings,
+                sticky_notes, error_workflow_id, version,
                 to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
             FROM workflows
             WHERE id = $1 AND workspace_id = $2
@@ -667,6 +952,7 @@ async fn toggle_workflow(
         WHERE id = $1 AND workspace_id = $2
         RETURNING
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
@@ -766,6 +1052,7 @@ async fn run_workflow_by_id(
         r#"
         SELECT
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         FROM workflows
         WHERE id = $1
@@ -819,7 +1106,55 @@ async fn run_workflow_by_id(
     .await
     .map_err(ApiError::internal)?;
 
-    let http_status = if summary.status == "success" {
+    // Error Workflow automatic trigger on failure (cycle-safe)
+    if summary.status == "error" {
+        if let Some(err_wf_id) = row.error_workflow_id {
+            if err_wf_id != workflow_id && trigger_mode != "error_workflow" {
+                let err_payload = json!({
+                    "failed_workflow_id": workflow_id,
+                    "failed_workflow_name": row.name,
+                    "execution_id": execution_id,
+                    "error": summary.error,
+                    "stopped_at": summary.stopped_at,
+                });
+                let state_err = state.clone();
+                tokio::spawn(async move {
+                    let row: Result<Option<(Value, Value)>, _> = sqlx::query_as(
+                        "SELECT nodes, connections FROM workflows WHERE id = $1 AND workspace_id = $2",
+                    )
+                    .bind(err_wf_id)
+                    .bind(ws_id)
+                    .fetch_optional(&state_err.db)
+                    .await;
+                    if let Ok(Some((nodes_val, conns_val))) = row {
+                        if let (Ok(e_nodes), Ok(e_conns)) = (
+                            serde_json::from_value::<Vec<WorkflowNode>>(nodes_val),
+                            serde_json::from_value::<Vec<WorkflowConnection>>(conns_val),
+                        ) {
+                            let e_ctx = ExecutionContext {
+                                db: state_err.db.clone(),
+                                http: state_err.http.clone(),
+                                workspace_id: ws_id,
+                                workflow_id: err_wf_id,
+                                events_tx: state_err.events_tx.clone(),
+                            };
+                            let _ = execute_and_record_workflow(
+                                &e_ctx,
+                                &e_nodes,
+                                &e_conns,
+                                err_payload,
+                                "error_workflow",
+                                0,
+                            )
+                            .await;
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    let http_status = if summary.status == "success" || summary.status == "waiting_approval" {
         StatusCode::OK
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -1542,8 +1877,129 @@ async fn delete_table_row(
     Ok(Json(json!({ "deleted": true })))
 }
 
-async fn list_templates() -> Json<Vec<templates::WorkflowTemplate>> {
-    Json(templates::builtin_templates())
+async fn list_templates(State(state): State<AppState>) -> Result<Json<Vec<Value>>, ApiError> {
+    let counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT template_id, imports_count FROM template_stats")
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+    let count_map: std::collections::HashMap<String, i64> = counts.into_iter().collect();
+
+    let mut out: Vec<Value> = templates::builtin_templates()
+        .into_iter()
+        .map(|t| {
+            let imports = count_map.get(t.id).copied().unwrap_or(0);
+            json!({
+                "id": t.id,
+                "name": t.name,
+                "category": t.category,
+                "description": t.description,
+                "difficulty": t.difficulty,
+                "required_integrations": t.required_integrations,
+                "is_premium": t.is_premium,
+                "tags": t.tags,
+                "nodes": t.nodes,
+                "connections": t.connections,
+                "imports_count": imports,
+                "source": "official",
+            })
+        })
+        .collect();
+
+    let community: Vec<(Uuid, String, String, String, Value, String, Value, Value, Value, String, i32, i32)> =
+        sqlx::query_as(
+            r#"
+            SELECT id, name, category, description, tags, difficulty, integrations, nodes, connections, author_name, rating_sum, rating_count
+            FROM community_templates
+            WHERE approved = TRUE
+            ORDER BY created_at DESC
+            LIMIT 100
+            "#,
+        )
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default();
+
+    for (cid, name, cat, desc, tags, diff, ints, nodes, conns, author, r_sum, r_cnt) in community {
+        let id_str = cid.to_string();
+        let imports = count_map.get(&id_str).copied().unwrap_or(0);
+        out.push(json!({
+            "id": id_str,
+            "name": name,
+            "category": cat,
+            "description": desc,
+            "difficulty": diff,
+            "required_integrations": ints,
+            "is_premium": false,
+            "tags": tags,
+            "nodes": nodes,
+            "connections": conns,
+            "author_name": author,
+            "rating_avg": if r_cnt > 0 { Some((r_sum as f64) / (r_cnt as f64)) } else { None },
+            "imports_count": imports,
+            "source": "community",
+        }));
+    }
+
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+struct CommunityTemplatePayload {
+    name: String,
+    category: String,
+    description: String,
+    #[serde(default = "default_diff")]
+    difficulty: String,
+    #[serde(default)]
+    required_integrations: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    nodes: Value,
+    #[serde(default)]
+    connections: Value,
+}
+
+fn default_diff() -> String {
+    "Intermediate".to_string()
+}
+
+async fn submit_community_template(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CommunityTemplatePayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let name = req.name.trim();
+    if name.is_empty() || !req.nodes.is_array() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Template name and nodes array are required",
+        ));
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO community_templates (id, name, category, description, tags, difficulty, integrations, nodes, connections, author_name, author_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(req.category.trim())
+    .bind(req.description.trim())
+    .bind(json!(req.tags))
+    .bind(req.difficulty.trim())
+    .bind(json!(req.required_integrations))
+    .bind(&req.nodes)
+    .bind(if req.connections.is_array() { req.connections } else { json!([]) })
+    .bind(&ctx.user.name)
+    .bind(ctx.user.id)
+    .execute(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "published": true }))))
 }
 
 async fn use_template(
@@ -1559,34 +2015,255 @@ async fn use_template(
         ));
     }
 
-    let tpl = templates::builtin_templates()
-        .into_iter()
-        .find(|t| t.id == id)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Template not found"))?;
+    let (tpl_name, tpl_desc, tpl_tags, tpl_nodes, tpl_conns) =
+        if let Some(t) = templates::builtin_templates().into_iter().find(|t| t.id == id) {
+            (
+                t.name.to_string(),
+                t.description.to_string(),
+                json!(t.tags),
+                t.nodes,
+                t.connections,
+            )
+        } else if let Ok(uuid_id) = Uuid::parse_str(&id) {
+            let row: Option<(String, String, Value, Value, Value)> = sqlx::query_as(
+                "SELECT name, description, tags, nodes, connections FROM community_templates WHERE id = $1 AND approved = TRUE",
+            )
+            .bind(uuid_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+            let Some(r) = row else {
+                return Err(ApiError::new(StatusCode::NOT_FOUND, "Template not found"));
+            };
+            r
+        } else {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "Template not found"));
+        };
+
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO template_stats (template_id, imports_count, updated_at)
+        VALUES ($1, 1, NOW())
+        ON CONFLICT (template_id) DO UPDATE SET imports_count = template_stats.imports_count + 1, updated_at = NOW()
+        "#,
+    )
+    .bind(&id)
+    .execute(&state.db)
+    .await;
 
     let wf_id = Uuid::new_v4();
-    let tags = json!(tpl.tags);
     let created = sqlx::query_as::<_, WorkflowRow>(
         r#"
-        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, updated_at)
-        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, '{}'::jsonb, NOW())
+        INSERT INTO workflows (id, workspace_id, name, description, tags, active, nodes, connections, settings, sticky_notes, error_workflow_id, version, updated_at)
+        VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7, '{}'::jsonb, '[]'::jsonb, NULL, 1, NOW())
         RETURNING
             id, workspace_id, name, description, tags, active, nodes, connections, settings,
+            sticky_notes, error_workflow_id, version,
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
         "#,
     )
     .bind(wf_id)
     .bind(ctx.workspace_id)
-    .bind(tpl.name)
-    .bind(tpl.description)
-    .bind(tags)
-    .bind(tpl.nodes)
-    .bind(tpl.connections)
+    .bind(tpl_name)
+    .bind(tpl_desc)
+    .bind(tpl_tags)
+    .bind(tpl_nodes)
+    .bind(tpl_conns)
     .fetch_one(&state.db)
     .await
     .map_err(ApiError::internal)?;
 
+    save_workflow_version_snapshot(&state.db, &created, ctx.workspace_id, &ctx.user.email).await;
+
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn list_integrations() -> Json<Vec<integrations::IntegrationCatalogEntry>> {
+    Json(integrations::integration_catalog())
+}
+
+async fn test_credential(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let row: Option<(String, bool, String)> = sqlx::query_as(
+        "SELECT cred_type, is_zk, encrypted_data FROM credentials WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let Some((cred_type, is_zk, enc)) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Credential not found"));
+    };
+    if is_zk {
+        return Ok(Json(json!({
+            "ok": true,
+            "mode": "zero_knowledge_client",
+            "message": "Zero-Knowledge credential stays encrypted client-side; server cannot decrypt or probe it.",
+        })));
+    }
+    let val = decrypt_secret_json(&enc).map_err(ApiError::internal)?;
+    let mut map = std::collections::HashMap::new();
+    if let Value::Object(obj) = val {
+        for (k, v) in obj {
+            let s = match v {
+                Value::String(st) => st,
+                other => other.to_string(),
+            };
+            map.insert(k, s);
+        }
+    }
+    let result = integrations::test_integration_credential(&state.http, &cred_type, &map).await;
+    Ok(Json(result))
+}
+
+async fn list_approvals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ApprovalRequestRow>>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let rows = sqlx::query_as::<_, ApprovalRequestRow>(
+        r#"
+        SELECT id, execution_id, workflow_id, workspace_id, node_id, title, message, status, payload, decided_by,
+               to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM execution_approvals
+        WHERE workspace_id = $1
+        ORDER BY created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(rows))
+}
+
+#[derive(Debug, Deserialize)]
+struct ApprovalDecisionPayload {
+    approved: bool,
+}
+
+async fn decide_execution_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(exec_id): Path<Uuid>,
+    Json(req): Json<ApprovalDecisionPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    if !ctx.can_write() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Viewer role is read-only"));
+    }
+
+    let row: Option<(Uuid, Uuid, String, Value)> = sqlx::query_as(
+        "SELECT id, workflow_id, status, checkpoint FROM execution_approvals WHERE execution_id = $1 AND workspace_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(exec_id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let Some((approval_id, workflow_id, cur_status, checkpoint)) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Approval checkpoint not found"));
+    };
+    if cur_status != "pending" {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Approval already decided"));
+    }
+
+    let next_status = if req.approved { "approved" } else { "rejected" };
+    sqlx::query("UPDATE execution_approvals SET status = $2, decided_by = $3 WHERE id = $1")
+        .bind(approval_id)
+        .bind(next_status)
+        .bind(&ctx.user.email)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+
+    if !req.approved {
+        sqlx::query("UPDATE executions SET status = 'rejected' WHERE id = $1")
+            .bind(exec_id)
+            .execute(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+        return Ok(Json(json!({ "status": "rejected", "execution_id": exec_id })));
+    }
+
+    let wf_row: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT nodes, connections FROM workflows WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(workflow_id)
+    .bind(ctx.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    let Some((nodes_val, conns_val)) = wf_row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Parent workflow not found"));
+    };
+    let nodes: Vec<WorkflowNode> = serde_json::from_value(nodes_val).map_err(ApiError::internal)?;
+    let conns: Vec<WorkflowConnection> =
+        serde_json::from_value(conns_val).map_err(ApiError::internal)?;
+    let next_targets: Vec<String> = checkpoint
+        .get("next_targets")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+        .unwrap_or_default();
+    let payload = checkpoint.get("payload").cloned().unwrap_or_else(|| json!({}));
+
+    let exec_ctx = ExecutionContext {
+        db: state.db.clone(),
+        http: state.http.clone(),
+        workspace_id: ctx.workspace_id,
+        workflow_id,
+        events_tx: state.events_tx.clone(),
+    };
+    let resumed = resume_after_approval(&exec_ctx, &nodes, &conns, &next_targets, payload).await;
+    let out_val = serde_json::to_value(&resumed).map_err(ApiError::internal)?;
+    sqlx::query("UPDATE executions SET status = $2, output = $3 WHERE id = $1")
+        .bind(exec_id)
+        .bind(&resumed.status)
+        .bind(&out_val)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+
+    Ok(Json(json!({
+        "status": resumed.status,
+        "execution_id": exec_id,
+        "output": resumed.final_output,
+        "steps": resumed.steps,
+    })))
+}
+
+async fn export_workspace_data(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let workflows = sqlx::query_as::<_, WorkflowRow>(
+        r#"
+        SELECT id, workspace_id, name, description, tags, active, nodes, connections, settings,
+               sticky_notes, error_workflow_id, version,
+               to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+        FROM workflows WHERE workspace_id = $1
+        "#,
+    )
+    .bind(ctx.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    Ok(Json(json!({
+        "exported_at_user": ctx.user.email,
+        "workspace_id": ctx.workspace_id,
+        "workflows": workflows,
+        "note": "Private keys are client-side only; unredacted server secrets and credentials are excluded from exports."
+    })))
 }
 
 async fn emit_workspace_event(

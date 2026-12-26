@@ -164,6 +164,10 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS public_key TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS key_fingerprint TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS key_version INT NOT NULL DEFAULT 1",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_token TEXT",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_expires TIMESTAMPTZ",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_code TEXT",
     ] {
         sqlx::query(alter).execute(db).await?;
     }
@@ -386,6 +390,9 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
         "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS connections JSONB NOT NULL DEFAULT '[]'::jsonb",
         "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS settings JSONB NOT NULL DEFAULT '{}'::jsonb",
+        "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS sticky_notes JSONB NOT NULL DEFAULT '[]'::jsonb",
+        "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS error_workflow_id UUID",
+        "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1",
         "ALTER TABLE workflows ADD COLUMN IF NOT EXISTS last_scheduled_at TIMESTAMPTZ",
     ] {
         sqlx::query(alter).execute(db).await?;
@@ -513,6 +520,131 @@ pub async fn init_schema_and_seed(db: &PgPool) -> Result<Uuid, sqlx::Error> {
 
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_ai_memory_session ON ai_memory (workspace_id, session_key, created_at DESC)",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS workflow_versions (
+            id UUID PRIMARY KEY,
+            workflow_id UUID NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+            workspace_id UUID NOT NULL,
+            version INT NOT NULL,
+            name TEXT NOT NULL,
+            nodes JSONB NOT NULL,
+            connections JSONB NOT NULL DEFAULT '[]'::jsonb,
+            sticky_notes JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_by_email TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS execution_approvals (
+            id UUID PRIMARY KEY,
+            execution_id UUID NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+            workflow_id UUID NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+            workspace_id UUID NOT NULL,
+            node_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+            checkpoint JSONB NOT NULL DEFAULT '{}'::jsonb,
+            decided_by TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS vector_documents (
+            id UUID PRIMARY KEY,
+            workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            namespace TEXT NOT NULL DEFAULT 'default',
+            doc_key TEXT NOT NULL,
+            content TEXT NOT NULL,
+            metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+            tokens JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_vector_docs_ws_ns ON vector_documents (workspace_id, namespace)",
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS coupons (
+            code TEXT PRIMARY KEY,
+            discount_percent INT NOT NULL DEFAULT 20,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            max_uses INT NOT NULL DEFAULT 1000,
+            used_count INT NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    for (code, pct) in [("RUST20", 20), ("WELCOME50", 50)] {
+        sqlx::query(
+            "INSERT INTO coupons (code, discount_percent, active) VALUES ($1, $2, TRUE) ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(code)
+        .bind(pct)
+        .execute(db)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS template_stats (
+            template_id TEXT PRIMARY KEY,
+            imports_count BIGINT NOT NULL DEFAULT 0,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
+    )
+    .execute(db)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS community_templates (
+            id UUID PRIMARY KEY,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            description TEXT NOT NULL,
+            tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+            difficulty TEXT NOT NULL DEFAULT 'Intermediate',
+            integrations JSONB NOT NULL DEFAULT '[]'::jsonb,
+            nodes JSONB NOT NULL,
+            connections JSONB NOT NULL DEFAULT '[]'::jsonb,
+            author_name TEXT NOT NULL DEFAULT 'Community',
+            author_id UUID,
+            is_premium BOOLEAN NOT NULL DEFAULT FALSE,
+            approved BOOLEAN NOT NULL DEFAULT TRUE,
+            rating_sum INT NOT NULL DEFAULT 0,
+            rating_count INT NOT NULL DEFAULT 0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        "#,
     )
     .execute(db)
     .await?;

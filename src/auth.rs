@@ -914,3 +914,186 @@ pub async fn update_workspace(
 
     Ok(Json(updated))
 }
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgotPasswordRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetPasswordRequest {
+    pub token: String,
+    pub new_password: String,
+}
+
+pub async fn update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateProfileRequest>,
+) -> Result<Json<UserRow>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Name is required"));
+    }
+    let row = sqlx::query_as::<_, UserRow>(
+        r#"
+        UPDATE users SET name = $2 WHERE id = $1
+        RETURNING
+            id, email, name, role, is_platform_admin, suspended,
+            public_key, key_fingerprint, key_version,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        "#,
+    )
+    .bind(ctx.user.id)
+    .bind(name)
+    .fetch_one(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(row))
+}
+
+pub async fn verify_email(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    sqlx::query("UPDATE users SET email_verified = TRUE WHERE id = $1")
+        .bind(ctx.user.id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+    record_security_event(
+        &state.db,
+        Some(ctx.workspace_id),
+        Some(ctx.user.id),
+        &ctx.user.email,
+        "email_verified",
+        "info",
+        "Marked account email address verified",
+    )
+    .await;
+    Ok(Json(json!({ "email_verified": true })))
+}
+
+pub async fn request_password_reset(
+    State(state): State<AppState>,
+    Json(req): Json<ForgotPasswordRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let email = req.email.trim().to_lowercase();
+    let token = format!("rst_{}", Uuid::new_v4().simple());
+    let updated: Option<(Uuid,)> = sqlx::query_as(
+        r#"
+        UPDATE users
+        SET password_reset_token = $2,
+            password_reset_expires = NOW() + INTERVAL '1 hour'
+        WHERE LOWER(email) = $1
+        RETURNING id
+        "#,
+    )
+    .bind(&email)
+    .bind(&token)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    if let Some((uid,)) = updated {
+        record_security_event(
+            &state.db,
+            None,
+            Some(uid),
+            &email,
+            "password_reset_requested",
+            "info",
+            "Generated password recovery token",
+        )
+        .await;
+    }
+
+    // Without an external SMTP server configured, return recovery notice cleanly
+    let smtp_configured = std::env::var("SMTP_HOST").is_ok();
+    Ok(Json(json!({
+        "sent": true,
+        "delivery": if smtp_configured { "email" } else { "local_token_preview" },
+        "preview_token": if !smtp_configured && updated.is_some() { Some(token) } else { None },
+    })))
+}
+
+pub async fn complete_password_reset(
+    State(state): State<AppState>,
+    Json(req): Json<ResetPasswordRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let tok = req.token.trim();
+    if tok.is_empty() || req.new_password.len() < 6 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Valid reset token and new password (min 6 chars) are required",
+        ));
+    }
+    let hash = hash_password(&req.new_password);
+    let updated: Option<(Uuid, String)> = sqlx::query_as(
+        r#"
+        UPDATE users
+        SET password_hash = $2, password_reset_token = NULL, password_reset_expires = NULL
+        WHERE password_reset_token = $1 AND password_reset_expires > NOW()
+        RETURNING id, email
+        "#,
+    )
+    .bind(tok)
+    .bind(hash)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::internal)?;
+
+    let Some((uid, email)) = updated else {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Invalid or expired password reset token",
+        ));
+    };
+
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(uid)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+
+    record_security_event(
+        &state.db,
+        None,
+        Some(uid),
+        &email,
+        "password_reset_completed",
+        "warn",
+        "Password updated via recovery token; old sessions invalidated",
+    )
+    .await;
+
+    Ok(Json(json!({ "reset": true })))
+}
+
+pub async fn delete_own_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = require_auth(&state.db, state.default_workspace_id, &headers).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(ctx.user.id)
+        .execute(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+
+    Ok((
+        StatusCode::OK,
+        [(
+            header::SET_COOKIE,
+            "rf_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0".to_string(),
+        )],
+        Json(json!({ "deleted": true })),
+    ))
+}

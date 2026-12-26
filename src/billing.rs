@@ -37,6 +37,8 @@ pub struct CheckoutRequest {
     pub card_cvc: String,
     #[serde(default)]
     pub card_name: String,
+    #[serde(default)]
+    pub coupon_code: String,
 }
 
 fn default_monthly() -> String {
@@ -422,11 +424,37 @@ pub async fn checkout_subscription(
         _ => "monthly",
     };
 
-    let amount_cents = if cycle == "annual" {
+    let mut amount_cents = if cycle == "annual" {
         target_plan.price_annual_cents
     } else {
         target_plan.price_monthly_cents
     };
+
+    let mut applied_coupon: Option<(String, i32)> = None;
+    let coupon_trim = req.coupon_code.trim().to_uppercase();
+    if amount_cents > 0 && !coupon_trim.is_empty() {
+        let coupon_row: Option<(i32,)> = sqlx::query_as(
+            "SELECT discount_percent FROM coupons WHERE code = $1 AND active = TRUE AND used_count < max_uses",
+        )
+        .bind(&coupon_trim)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(ApiError::internal)?;
+        let Some((pct,)) = coupon_row else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Invalid or exhausted promotional coupon code",
+            ));
+        };
+        let clamped_pct = pct.clamp(1, 100);
+        amount_cents = (amount_cents * (100 - clamped_pct)) / 100;
+        sqlx::query("UPDATE coupons SET used_count = used_count + 1 WHERE code = $1")
+            .bind(&coupon_trim)
+            .execute(&state.db)
+            .await
+            .map_err(ApiError::internal)?;
+        applied_coupon = Some((coupon_trim, clamped_pct));
+    }
 
     let mut brand = "Card".to_string();
     let mut last4 = None;
@@ -501,9 +529,11 @@ pub async fn checkout_subscription(
         "INV-{}",
         Uuid::new_v4().simple().to_string()[..8].to_uppercase()
     );
-    let payment_desc = match &last4 {
-        Some(l4) => format!("{brand} •••• {l4}"),
-        None => "Free Tier".to_string(),
+    let payment_desc = match (&last4, &applied_coupon) {
+        (Some(l4), Some((code, pct))) => format!("{brand} •••• {l4} (Coupon {code} -{pct}%)"),
+        (Some(l4), None) => format!("{brand} •••• {l4}"),
+        (None, Some((code, pct))) => format!("Coupon {code} (-{pct}%)"),
+        (None, None) => "Free Tier".to_string(),
     };
     let invoice = sqlx::query_as::<_, InvoiceRow>(
         r#"

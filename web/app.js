@@ -2,28 +2,28 @@
   "use strict";
 
   const NODE_DEFS = {
-    webhook_trigger: { cat: "Trigger", glyph: "WHK", label: "Webhook Trigger", desc: "Receive HTTP GET/POST/PUT", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
-    schedule_trigger: { cat: "Trigger", glyph: "SCH", label: "Schedule Trigger", desc: "Run on interval when active", reqFeature: "schedules", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ interval_seconds: 60 }) },
-    manual_trigger: { cat: "Trigger", glyph: "MAN", label: "Manual Trigger", desc: "Start manually in editor", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
-    event_trigger: { cat: "Trigger", glyph: "EVT", label: "Event Trigger", desc: "Listen for workspace events", reqFeature: "schedules", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "api_down" }) },
+    webhook_trigger: { cat: "Trigger", glyph: "WHK", icon: "webhook", label: "Webhook Trigger", desc: "Receive HTTP GET/POST/PUT", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    schedule_trigger: { cat: "Trigger", glyph: "SCH", icon: "schedule", label: "Schedule Trigger", desc: "Run on interval when active", reqFeature: "schedules", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ interval_seconds: 60 }) },
+    manual_trigger: { cat: "Trigger", glyph: "MAN", icon: "touch_app", label: "Manual Trigger", desc: "Start manually in editor", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    event_trigger: { cat: "Trigger", glyph: "EVT", icon: "sensors", label: "Event Trigger", desc: "Listen for workspace events", reqFeature: "schedules", hasInput: false, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "api_down" }) },
 
-    if_condition: { cat: "Flow", glyph: "IF", label: "IF Condition", desc: "Route True / False branches", hasInput: true, outputs: [{ id: "true", label: "TRUE" }, { id: "false", label: "FALSE" }], defaultConfig: () => ({ field: "user.plan", operator: "equals", value: "pro" }) },
-    switch: { cat: "Flow", glyph: "SW", label: "Switch", desc: "Route multiple cases", reqFeature: "advanced_nodes", hasInput: true, outputs: null, defaultConfig: () => ({ field: "event", cases: [{ value: "signup" }, { value: "upgrade" }] }) },
-    loop_items: { cat: "Flow", glyph: "LOOP", label: "Loop Over Items", desc: "Split array & iterate batches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "loop", label: "LOOP" }, { id: "done", label: "DONE" }], defaultConfig: () => ({ items_path: "items", batch_size: 1 }) },
-    merge: { cat: "Flow", glyph: "MRG", label: "Merge", desc: "Combine incoming branches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
-    delay: { cat: "Flow", glyph: "WAIT", label: "Wait / Delay", desc: "Pause execution (max 10s)", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ ms: 500 }) },
+    if_condition: { cat: "Flow", glyph: "IF", icon: "call_split", label: "IF Condition", desc: "Route True / False branches", hasInput: true, outputs: [{ id: "true", label: "TRUE" }, { id: "false", label: "FALSE" }], defaultConfig: () => ({ field: "user.plan", operator: "equals", value: "pro" }) },
+    switch: { cat: "Flow", glyph: "SW", icon: "alt_route", label: "Switch", desc: "Route multiple cases", reqFeature: "advanced_nodes", hasInput: true, outputs: null, defaultConfig: () => ({ field: "event", cases: [{ value: "signup" }, { value: "upgrade" }] }) },
+    loop_items: { cat: "Flow", glyph: "LOOP", icon: "repeat", label: "Loop Over Items", desc: "Split array & iterate batches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "loop", label: "LOOP" }, { id: "done", label: "DONE" }], defaultConfig: () => ({ items_path: "items", batch_size: 1 }) },
+    merge: { cat: "Flow", glyph: "MRG", icon: "merge", label: "Merge", desc: "Combine incoming branches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
+    delay: { cat: "Flow", glyph: "WAIT", icon: "hourglass_empty", label: "Wait / Delay", desc: "Pause execution (max 10s)", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ ms: 500 }) },
 
-    http_request: { cat: "Core", glyph: "HTTP", label: "HTTP Request", desc: "Call any REST API", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ method: "GET", url: "https://httpbin.org/anything?user={{user.name}}", headers: {}, body: null }) },
-    set_json: { cat: "Core", glyph: "SET", label: "Edit Fields (Set)", desc: "Set or merge JSON fields", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ mode: "merge", fields: { processed: true, trace_id: "{{$uuid}}" } }) },
-    code_transform: { cat: "Core", glyph: "MAP", label: "JSON Transform", desc: "Pick, omit, filter, or template", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ operation: "pick", keys: ["user", "event"] }) },
-    webhook_forward: { cat: "Core", glyph: "FWD", label: "Webhook Forward", desc: "POST payload to target URL", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ url: "https://httpbin.org/post", headers: {} }) },
-    emit_event: { cat: "Core", glyph: "EMIT", label: "Emit Event", desc: "Trigger event-listening flows", reqFeature: "schedules", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "order_created" }) },
-    log: { cat: "Core", glyph: "LOG", label: "Console Log", desc: "Log payload to stdout & trace", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ message: "Audit log" }) },
+    http_request: { cat: "Core", glyph: "HTTP", icon: "http", label: "HTTP Request", desc: "Call any REST API", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ method: "GET", url: "https://httpbin.org/anything?user={{user.name}}", headers: {}, body: null }) },
+    set_json: { cat: "Core", glyph: "SET", icon: "edit_note", label: "Edit Fields (Set)", desc: "Set or merge JSON fields", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ mode: "merge", fields: { processed: true, trace_id: "{{$uuid}}" } }) },
+    code_transform: { cat: "Core", glyph: "MAP", icon: "transform", label: "JSON Transform", desc: "Pick, omit, filter, or template", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ operation: "pick", keys: ["user", "event"] }) },
+    webhook_forward: { cat: "Core", glyph: "FWD", icon: "send", label: "Webhook Forward", desc: "POST payload to target URL", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ url: "https://httpbin.org/post", headers: {} }) },
+    emit_event: { cat: "Core", glyph: "EMIT", icon: "bolt", label: "Emit Event", desc: "Trigger event-listening flows", reqFeature: "schedules", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ event_name: "order_created" }) },
+    log: { cat: "Core", glyph: "LOG", icon: "terminal", label: "Console Log", desc: "Log payload to stdout & trace", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ message: "Audit log" }) },
 
-    data_table: { cat: "Data", glyph: "TBL", label: "Data Table", desc: "Insert, find, list, delete rows", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ table_name: "events", operation: "insert", row: { user: "{{user.name}}", event: "{{event}}" }, limit: 20 }) },
+    data_table: { cat: "Data", glyph: "TBL", icon: "table_chart", label: "Data Table", desc: "Insert, find, list, delete rows", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ table_name: "events", operation: "insert", row: { user: "{{user.name}}", event: "{{event}}" }, limit: 20 }) },
 
-    ai_agent: { cat: "AI", glyph: "AGT", label: "AI Agent", desc: "Tool-calling LLM + DB memory", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "You are a helpful RustFlow assistant.", prompt: "{{message}}", session_key: "{{session_id}}", memory_window: 10, temperature: 0.2, tools: ["calculator", "current_time", "data_table_lookup", "data_table_insert"] }) },
-    llm_chat: { cat: "AI", glyph: "LLM", label: "LLM Chat Model", desc: "OpenAI, Anthropic, Gemini, Ollama", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "Be concise.", prompt: "{{message}}", temperature: 0.2 }) },
+    ai_agent: { cat: "AI", glyph: "AGT", icon: "smart_toy", label: "AI Agent", desc: "Tool-calling LLM + DB memory", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "You are a helpful RustFlow assistant.", prompt: "{{message}}", session_key: "{{session_id}}", memory_window: 10, temperature: 0.2, tools: ["calculator", "current_time", "data_table_lookup", "data_table_insert"] }) },
+    llm_chat: { cat: "AI", glyph: "LLM", icon: "neurology", label: "LLM Chat Model", desc: "OpenAI, Anthropic, Gemini, Ollama", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "Be concise.", prompt: "{{message}}", temperature: 0.2 }) },
   };
 
   const CRED_SCHEMAS = {
@@ -64,7 +64,7 @@
     editor: {
       id: null, name: "Untitled Workflow", description: "", tags: [], active: false,
       nodes: [], connections: [], settings: {}, dirty: false,
-      selectedNodeId: null, selectedWireId: null, modalNodeId: null, modalSubtab: "params",
+      selectedNodeId: null, selectedWireId: null, modalNodeId: null, modalSubtab: "params", inspectorTab: "params",
       panX: 40, panY: 40, zoom: 1, wireDraft: null, pendingConnect: null,
       activeRun: null, liveNodeStates: new Map(), runHistory: [], undoStack: [], redoStack: [],
     },
@@ -262,6 +262,8 @@
     $("userAvatar").textContent = initials || "U";
     $("userNameLabel").textContent = state.user.name || state.user.email;
     $("userRoleLabel").textContent = state.user.is_platform_admin ? `${state.effectiveRole} · admin` : state.effectiveRole;
+    if ($("topbarAvatar")) $("topbarAvatar").textContent = initials || "U";
+    if ($("topbarUserName")) $("topbarUserName").textContent = state.user.name || state.user.email;
     $("navAdminBtn").classList.toggle("hidden", !state.user.is_platform_admin);
 
     $("workspaceSelect").innerHTML = state.workspaces.map((w) => `<option value="${esc(w.id)}" ${w.id === state.workspaceId ? "selected" : ""}>${esc(w.name)}</option>`).join("");
@@ -269,8 +271,10 @@
     const p = state.plan || { name: "Free", max_monthly_executions: 500 };
     const u = state.usage || { executions_count: 0 };
     $("sidebarPlanBadge").textContent = p.name.toUpperCase();
-    $("sidebarUsageLabel").textContent = `${u.executions_count} / ${p.max_monthly_executions} runs`;
+    if ($("sidebarQuotaTier")) $("sidebarQuotaTier").textContent = `${p.name.toUpperCase()} PLAN`;
+    $("sidebarUsageLabel").textContent = `${Number(u.executions_count).toLocaleString()} / ${Number(p.max_monthly_executions).toLocaleString()} runs`;
     const pct = Math.min(100, Math.round((u.executions_count / Math.max(1, p.max_monthly_executions)) * 100));
+    if ($("sidebarQuotaPct")) $("sidebarQuotaPct").textContent = `${pct}%`;
     $("sidebarUsageBar").style.width = `${pct}%`;
   }
 
@@ -307,6 +311,7 @@
   // ---------------- NAVIGATION & COMMAND PALETTE ----------------
   async function switchView(viewName) {
     state.view = viewName;
+    $("appRoot").classList.toggle("editor-fullscreen", viewName === "editor");
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     document.querySelectorAll(".page-view, .editor-view").forEach((s) => s.classList.remove("active"));
     const target = $(`view-${viewName}`);
@@ -412,12 +417,38 @@
     const rate = total ? Math.round((okCount / total) * 100) : 100;
 
     $("dashboardKpis").innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Active Workflows</div><div class="kpi-val">${stats.active_workflows} / ${p.max_active_workflows}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Monthly Runs</div><div class="kpi-val">${u.executions_count} / ${p.max_monthly_executions}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Success Rate</div><div class="kpi-val">${rate}%</div></div>
-      <div class="kpi-card"><div class="kpi-label">Avg Latency</div><div class="kpi-val">${stats.avg_duration_ms} ms</div></div>
-      <div class="kpi-card"><div class="kpi-label">ZK Key Status</div><div class="kpi-val">${hasKey ? "Protected" : "Setup"}</div></div>
+      <article class="kpi-card">
+        <div class="kpi-top"><span class="kpi-label">Active Workflows</span><span class="material-symbols-outlined text-violet">account_tree</span></div>
+        <div class="kpi-val">${stats.active_workflows} / ${p.max_active_workflows}</div>
+        <div class="kpi-sub">${wfs.length} total saved flows</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-top"><span class="kpi-label">Monthly Runs</span><span class="material-symbols-outlined text-cyan">play_circle</span></div>
+        <div class="kpi-val">${Number(u.executions_count).toLocaleString()}</div>
+        <div class="kpi-sub">Quota ${Number(p.max_monthly_executions).toLocaleString()} runs</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-top"><span class="kpi-label">Successful Runs</span><span class="material-symbols-outlined text-ok">check_circle</span></div>
+        <div class="kpi-val">${Number(okCount).toLocaleString()}</div>
+        <div class="kpi-sub text-ok">${rate}% reliability</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-top"><span class="kpi-label">Failed / Latency</span><span class="material-symbols-outlined ${errCount > 0 ? "text-amber" : "text-ok"}">speed</span></div>
+        <div class="kpi-val">${errCount} <span style="font-size:15px;color:var(--ink-muted)">/ ${stats.avg_duration_ms}ms</span></div>
+        <div class="kpi-sub">${hasKey ? "Zero-Knowledge Key Active" : "Setup ZK Device Key"}</div>
+      </article>
     `;
+
+    if ($("dashCredSummaryBox")) {
+      $("dashCredSummaryBox").innerHTML = state.credentials.length
+        ? `<div style="display:flex;flex-direction:column;gap:8px;">${state.credentials.slice(0, 4).map((c) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:8px;background:var(--surface-low);border:1px solid var(--border);">
+              <div><strong style="font-size:12.5px;">${esc(c.name)}</strong><div class="muted-sm" style="font-size:11px;">${esc(c.cred_type)}</div></div>
+              <span class="badge ${c.is_zk ? "badge-ok" : "badge-pro"}">${c.is_zk ? "ZK E2E" : "AES-GCM"}</span>
+            </div>
+          `).join("")}</div>`
+        : `<div class="empty-state">No credentials connected yet.</div>`;
+    }
 
     // Reliability SVG Ring
     $("dashSuccessPct").textContent = `${rate}%`;
@@ -909,12 +940,12 @@
     const pad = 80;
     minX -= pad; minY -= pad; maxX += pad; maxY += pad;
     const scale = Math.min(160 / Math.max(1, maxX - minX), 100 / Math.max(1, maxY - minY));
-    const rects = nodes.map((n) => {
-      const rx = (n.x - minX) * scale, ry = (n.y - minY) * scale;
-      const fill = n.id === state.editor.selectedNodeId ? "#06b6d4" : "#8b5cf6";
-      return `<rect x="${rx}" y="${ry}" width="${Math.max(8, 220 * scale)}" height="${Math.max(5, 70 * scale)}" rx="2" fill="${fill}" opacity="0.85"></rect>`;
+    const recs = nodes.map((n) => {
+      const rx = (n.x - minX) * scale, ry = (n.y - minY) * scale * 0.58;
+      const fill = n.id === state.editor.selectedNodeId ? "#22D3EE" : "#8B5CF6";
+      return `<rect x="${rx}" y="${ry}" width="${Math.max(8, 224 * scale)}" height="${Math.max(5, 42 * scale)}" rx="2" fill="${fill}" opacity="0.88"></rect>`;
     }).join("");
-    svg.innerHTML = rects;
+    svg.innerHTML = recs;
   }
 
   function renderEditorAll() {
@@ -923,12 +954,15 @@
     $("editorTagsInput").value = ed.tags.join(", ");
     $("editorActiveToggle").checked = ed.active;
     $("editorActiveLabel").textContent = ed.active ? "Active" : "Inactive";
+    if ($("editorLiveStatusDot")) $("editorLiveStatusDot").classList.toggle("active", ed.active);
     $("editorDirtyBadge").classList.toggle("hidden", !ed.dirty);
     $("undoBtn").disabled = !ed.undoStack.length;
     $("redoBtn").disabled = !ed.redoStack.length;
     $("copyWebhookBtn").disabled = !ed.id;
+    renderNodeLibrary();
     renderEditorCanvas();
     renderEditorBottomDrawer();
+    renderRightInspector();
   }
 
   function renderEditorCanvas() {
@@ -971,14 +1005,14 @@
         </div>
         ${def.hasInput ? `<div class="port-in" data-port-in="${esc(node.id)}"></div>` : ""}
         <div class="ports-out-col">${outsHtml}</div>
-        <div class="node-card-inner"><span class="node-glyph ${glyphClass(def.cat)}">${esc(def.glyph)}</span><div class="node-card-meta"><div class="node-card-title">${esc(node.name || def.label)}</div><div class="node-card-sub">${esc(summarizeNode(node))}</div></div></div>
+        <div class="node-card-inner"><span class="node-glyph ${glyphClass(def.cat)}"><span class="material-symbols-outlined">${esc(def.icon || "extension")}</span></span><div class="node-card-meta"><div class="node-card-title">${esc(node.name || def.label)}</div><div class="node-card-sub">${esc(summarizeNode(node))}</div></div></div>
         ${runFooter}
       `;
 
       card.addEventListener("pointerdown", (e) => {
         if (e.target.closest(".port-out") || e.target.closest(".port-in") || e.target.closest("button")) return;
         e.stopPropagation();
-        ed.selectedNodeId = node.id; ed.selectedWireId = null; renderNodeSelectionClasses(); renderEditorWires(); renderMinimap();
+        ed.selectedNodeId = node.id; ed.selectedWireId = null; renderNodeSelectionClasses(); renderEditorWires(); renderMinimap(); renderRightInspector();
         const sx = e.clientX, sy = e.clientY, ox = node.x, oy = node.y;
         let moved = false;
         const onMove = (ev) => {
@@ -1122,19 +1156,31 @@
     renderEditorCanvas(); fitView();
   }
 
-  function openNodeLibraryDrawer() { $("aiAssistDrawer").classList.add("hidden"); $("nodeLibraryDrawer").classList.remove("hidden"); renderNodeLibrary(); $("nodeSearchInput").focus(); }
-  function closeNodeLibraryDrawer() { $("nodeLibraryDrawer").classList.add("hidden"); state.editor.pendingConnect = null; }
-  function openAiDrawer() { closeNodeLibraryDrawer(); $("aiAssistDrawer").classList.remove("hidden"); }
+  function openNodeLibraryDrawer() {
+    $("aiAssistDrawer").classList.add("hidden");
+    const studio = document.querySelector(".editor-studio-grid");
+    if (studio) studio.classList.remove("lib-collapsed");
+    $("nodeLibraryDrawer").classList.remove("hidden");
+    renderNodeLibrary();
+    $("nodeSearchInput").focus();
+  }
+  function closeNodeLibraryDrawer() {
+    const studio = document.querySelector(".editor-studio-grid");
+    if (studio && innerWidth <= 960) $("nodeLibraryDrawer").classList.add("hidden");
+    state.editor.pendingConnect = null;
+  }
+  function openAiDrawer() { $("aiAssistDrawer").classList.remove("hidden"); }
 
   function renderNodeLibrary() {
     const cats = ["All", "Trigger", "Flow", "Core", "Data", "AI"];
+    if ($("nodeLibCount")) $("nodeLibCount").textContent = `${Object.keys(NODE_DEFS).length} nodes`;
     $("nodeLibraryCats").innerHTML = cats.map((c) => `<button class="cat-pill ${state.libCategory === c ? "active" : ""}" data-lib-cat="${c}" type="button">${c}</button>`).join("");
     $("nodeLibraryCats").querySelectorAll("[data-lib-cat]").forEach((b) => b.addEventListener("click", () => { state.libCategory = b.dataset.libCat; renderNodeLibrary(); }));
     const q = (state.libSearch || "").trim().toLowerCase(), feats = state.plan?.features || {};
     const items = Object.entries(NODE_DEFS).filter(([type, def]) => (state.libCategory === "All" || def.cat === state.libCategory) && (!q || def.label.toLowerCase().includes(q) || def.desc.toLowerCase().includes(q) || type.includes(q)));
     $("nodeLibraryList").innerHTML = items.map(([type, def]) => {
       const locked = def.reqFeature && !feats[def.reqFeature];
-      return `<button class="lib-item" type="button" data-lib-add="${esc(type)}"><span class="node-glyph ${glyphClass(def.cat)}">${esc(def.glyph)}</span><div><div class="lib-item-title">${esc(def.label)} ${locked ? `<span class="badge badge-pro">PRO</span>` : ""}</div><div class="lib-item-desc">${esc(def.desc)}</div></div></button>`;
+      return `<button class="lib-item" type="button" data-lib-add="${esc(type)}"><span class="node-glyph ${glyphClass(def.cat)}"><span class="material-symbols-outlined">${esc(def.icon || "extension")}</span></span><div><div class="lib-item-title">${esc(def.label)} ${locked ? `<span class="badge badge-pro">PRO</span>` : ""}</div><div class="lib-item-desc">${esc(def.desc)}</div></div></button>`;
     }).join("");
     $("nodeLibraryList").querySelectorAll("[data-lib-add]").forEach((b) => b.addEventListener("click", () => addNodeToEditor(b.dataset.libAdd)));
   }
@@ -1228,7 +1274,7 @@
     try {
       const data = await api(`/api/workflows/${state.editor.id}/execute`, { method: "POST", body: JSON.stringify(payload) });
       state.editor.activeRun = data; state.editor.liveNodeStates.clear();
-      renderEditorCanvas(); renderEditorBottomDrawer();
+      renderEditorCanvas(); renderEditorBottomDrawer(); renderRightInspector();
       if (state.editor.modalNodeId) renderNodeModal();
       await loadEditorRunHistory();
       if (data.status === "success" && localStorage.getItem("rf_first_celebrated") !== "1") {
@@ -1239,7 +1285,7 @@
         toast(data.status === "success" ? "Execution succeeded" : "Execution failed", data.status !== "success");
       }
     } catch (err) { toast(err.message, true); }
-    finally { $("editorRunBtn").disabled = false; $("modalExecuteBtn").disabled = false; $("editorRunBtn").innerHTML = "&#9654; Execute"; }
+    finally { $("editorRunBtn").disabled = false; $("modalExecuteBtn").disabled = false; $("editorRunBtn").innerHTML = `<span class="material-symbols-outlined">play_arrow</span><span>Test Workflow</span>`; }
   }
 
   async function loadEditorRunHistory() {
@@ -1250,8 +1296,15 @@
   function renderEditorBottomDrawer() {
     const r = state.editor.activeRun;
     $("editorRunStatusBadge").innerHTML = r ? `<span class="badge badge-${esc(r.status)}">${esc(r.status)} · ${r.duration_ms ?? 0}ms</span>` : "";
-    $("editorFinalOutput").textContent = r ? JSON.stringify(r.output !== undefined ? r.output : r.final_output, null, 2) : "Click \"Execute\" or POST to /webhook/<id>.";
+    $("editorFinalOutput").textContent = r ? JSON.stringify(r.output !== undefined ? r.output : r.final_output, null, 2) : "Click \"Test Workflow\" or POST to /webhook/<id>.";
     const steps = r?.steps || [];
+
+    if ($("timelineSummary") && $("timelineChips") && $("timelineDot")) {
+      $("timelineDot").style.background = r ? (r.status === "success" ? "var(--ok)" : r.status === "error" ? "var(--err)" : "var(--warn)") : "var(--outline)";
+      $("timelineSummary").textContent = r ? `Last run ${r.status} in ${r.duration_ms ?? 0}ms` : "Ready — click Test Workflow or select a node to inspect";
+      $("timelineChips").innerHTML = steps.slice(0, 5).map((s, idx) => `${idx > 0 ? `<span aria-hidden="true">&rarr;</span>` : ""}<span class="tl-chip ${s.status === "success" ? "ok" : ""}">${esc(s.node_name)} ${s.duration_ms ?? 0}ms</span>`).join("");
+    }
+
     $("editorStepsTrace").innerHTML = steps.length
       ? steps.map((s) => `<div class="step-row"><div><strong>${esc(s.node_name)}</strong> <span class="muted-sm">(${esc(s.node_type)})</span> ${s.detail ? `— <span class="muted-sm">${esc(s.detail)}</span>` : ""}</div><div><span class="badge badge-${esc(s.status)}">${esc(s.status)}</span> <span class="muted-sm">${s.duration_ms}ms</span></div></div>`).join("")
       : `<div class="empty-state">No step trace yet.</div>`;
@@ -1260,11 +1313,11 @@
     $("editorRunHistory").innerHTML = hist.length
       ? `<table class="data-table"><thead><tr><th>Time</th><th>Trigger</th><th>Status</th><th>Duration</th><th>Action</th></tr></thead><tbody>${hist.map((ex) => `<tr><td class="muted-sm">${esc(ex.created_at)}</td><td><span class="badge badge-muted">${esc(ex.trigger_mode)}</span></td><td><span class="badge badge-${esc(ex.status)}">${esc(ex.status)}</span></td><td>${ex.duration_ms}ms</td><td style="display:flex;gap:6px;"><button class="btn btn-sm" data-replay-exec="${esc(ex.id)}" type="button">Inspect</button><button class="btn btn-sm" data-retry-exec="${esc(ex.id)}" type="button">Retry</button></td></tr>`).join("")}</tbody></table>`
       : `<div class="empty-state">No runs yet.</div>`;
-    $("editorRunHistory").querySelectorAll("[data-replay-exec]").forEach((b) => b.addEventListener("click", () => { const ex = state.editor.runHistory.find((x) => x.id === b.dataset.replayExec); if (!ex) return; state.editor.activeRun = { status: ex.status, duration_ms: ex.duration_ms, ...(ex.output || {}) }; state.editor.liveNodeStates.clear(); renderEditorCanvas(); renderEditorBottomDrawer(); toast("Loaded run onto canvas"); }));
-    $("editorRunHistory").querySelectorAll("[data-retry-exec]").forEach((b) => b.addEventListener("click", async () => { try { const data = await api(`/api/executions/${b.dataset.retryExec}/retry`, { method: "POST" }); state.editor.activeRun = data; renderEditorCanvas(); await loadEditorRunHistory(); toast("Retried"); } catch (err) { toast(err.message, true); } }));
+    $("editorRunHistory").querySelectorAll("[data-replay-exec]").forEach((b) => b.addEventListener("click", () => { const ex = state.editor.runHistory.find((x) => x.id === b.dataset.replayExec); if (!ex) return; state.editor.activeRun = { status: ex.status, duration_ms: ex.duration_ms, ...(ex.output || {}) }; state.editor.liveNodeStates.clear(); renderEditorCanvas(); renderEditorBottomDrawer(); renderRightInspector(); toast("Loaded run onto canvas"); }));
+    $("editorRunHistory").querySelectorAll("[data-retry-exec]").forEach((b) => b.addEventListener("click", async () => { try { const data = await api(`/api/executions/${b.dataset.retryExec}/retry`, { method: "POST" }); state.editor.activeRun = data; renderEditorCanvas(); renderRightInspector(); await loadEditorRunHistory(); toast("Retried"); } catch (err) { toast(err.message, true); } }));
   }
 
-  // ---------------- 3-PANE NODE MODAL ----------------
+  // ---------------- SHARED NODE INSPECTOR + 3-PANE MODAL ----------------
   function openNodeModal(nodeId) { state.editor.modalNodeId = nodeId; state.editor.modalSubtab = "params"; renderNodeModal(); $("nodeModalBackdrop").classList.add("open"); }
   function closeNodeModal() { state.editor.modalNodeId = null; $("nodeModalBackdrop").classList.remove("open"); }
   function collectJsonPaths(obj, prefix = "", out = []) {
@@ -1274,10 +1327,94 @@
     return out;
   }
 
+  function renderNodeConfigBody(body, node, subtab, pfx, onTitleChange, onSelfRedraw) {
+    const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+    if (subtab === "settings") {
+      body.innerHTML = `<div class="form-group"><label class="form-label">Disable Node</label><select id="${pfx}SetDisabled" class="input-ctrl full"><option value="false" ${!node.disabled ? "selected" : ""}>Enabled</option><option value="true" ${node.disabled ? "selected" : ""}>Disabled</option></select></div><div class="form-group"><label class="form-label">Retry On Fail</label><select id="${pfx}SetRetry" class="input-ctrl full"><option value="false" ${!node.retry_on_fail ? "selected" : ""}>Off</option><option value="true" ${node.retry_on_fail ? "selected" : ""}>On</option></select></div><div class="form-group"><label class="form-label">Max Retries</label><input id="${pfx}SetMaxRetries" class="input-ctrl full" type="number" min="1" max="5" value="${node.max_retries || 2}" /></div><div class="form-group"><label class="form-label">Wait (ms)</label><input id="${pfx}SetRetryDelay" class="input-ctrl full" type="number" min="100" max="5000" value="${node.retry_delay_ms || 500}" /></div><div class="form-group"><label class="form-label">On Error</label><select id="${pfx}SetContinue" class="input-ctrl full"><option value="false" ${!node.continue_on_fail ? "selected" : ""}>Stop</option><option value="true" ${node.continue_on_fail ? "selected" : ""}>Continue</option></select></div><div class="form-group"><label class="form-label">Notes</label><textarea id="${pfx}SetNotes" class="code-textarea">${esc(node.notes || "")}</textarea></div>`;
+      $(`${pfx}SetDisabled`).addEventListener("change", (e) => { node.disabled = e.target.value === "true"; markEditorDirty(); renderEditorCanvas(); });
+      $(`${pfx}SetRetry`).addEventListener("change", (e) => { node.retry_on_fail = e.target.value === "true"; markEditorDirty(); });
+      $(`${pfx}SetMaxRetries`).addEventListener("input", (e) => { node.max_retries = Number(e.target.value) || 2; markEditorDirty(); });
+      $(`${pfx}SetRetryDelay`).addEventListener("input", (e) => { node.retry_delay_ms = Number(e.target.value) || 500; markEditorDirty(); });
+      $(`${pfx}SetContinue`).addEventListener("change", (e) => { node.continue_on_fail = e.target.value === "true"; markEditorDirty(); });
+      $(`${pfx}SetNotes`).addEventListener("input", (e) => { node.notes = e.target.value; markEditorDirty(); });
+      return;
+    }
+
+    const cfg = node.config || {};
+    const credOptions = `<option value="">-- None --</option>` + state.credentials.map((c) => `<option value="${esc(c.id)}" ${node.credential_id === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.cred_type)})</option>`).join("");
+    let html = `<div class="form-group"><label class="form-label">Node Name</label><input id="${pfx}NodeName" class="input-ctrl full" type="text" value="${esc(node.name || "")}" /></div>`;
+    if (node.type === "webhook_trigger") html += `<div class="form-group"><label class="form-label">Webhook URL</label><input class="input-ctrl full" readonly value="${esc(state.editor.id ? `${location.origin}/webhook/${state.editor.id}` : "Save workflow first")}" /></div>`;
+    else if (node.type === "schedule_trigger") html += `<div class="form-group"><label class="form-label">Interval (sec, min 15)</label><input id="${pfx}SchedSec" class="input-ctrl full" type="number" min="15" value="${Number(cfg.interval_seconds ?? 60)}" /></div>`;
+    else if (node.type === "event_trigger" || node.type === "emit_event") html += `<div class="form-group"><label class="form-label">Event Name</label><input id="${pfx}EvtName" class="input-ctrl full" type="text" value="${esc(cfg.event_name || "")}" /></div>`;
+    else if (node.type === "http_request") {
+      const bodyStr = cfg.body == null ? "" : typeof cfg.body === "string" ? cfg.body : JSON.stringify(cfg.body, null, 2);
+      html += `<div class="form-group"><label class="form-label">Credential</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Method</label><select id="${pfx}HttpMethod" class="input-ctrl full">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => `<option value="${m}" ${(cfg.method || "GET") === m ? "selected" : ""}>${m}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">URL</label><input id="${pfx}HttpUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div><div class="form-group"><label class="form-label">Headers (JSON)</label><textarea id="${pfx}HttpHeaders" class="code-textarea">${esc(JSON.stringify(cfg.headers || {}, null, 2))}</textarea></div><div class="form-group"><label class="form-label">Body</label><textarea id="${pfx}HttpBody" class="code-textarea">${esc(bodyStr)}</textarea></div>`;
+    } else if (node.type === "set_json") html += `<div class="form-group"><label class="form-label">Mode</label><select id="${pfx}SetMode" class="input-ctrl full"><option value="merge" ${(cfg.mode || "merge") === "merge" ? "selected" : ""}>Merge</option><option value="replace" ${cfg.mode === "replace" ? "selected" : ""}>Replace</option></select></div><div class="form-group"><label class="form-label">Fields (JSON)</label><textarea id="${pfx}SetFields" class="code-textarea" style="min-height:150px;">${esc(JSON.stringify(cfg.fields || {}, null, 2))}</textarea></div>`;
+    else if (node.type === "code_transform") html += `<div class="form-group"><label class="form-label">Operation</label><select id="${pfx}TransOp" class="input-ctrl full">${["pick", "omit", "template", "filter_array"].map((o) => `<option value="${o}" ${(cfg.operation || "pick") === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Config JSON</label><textarea id="${pfx}TransCfg" class="code-textarea" style="min-height:150px;">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
+    else if (node.type === "if_condition") {
+      const op = cfg.operator || "equals", valStr = cfg.value == null ? "" : typeof cfg.value === "string" ? cfg.value : JSON.stringify(cfg.value);
+      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="${pfx}IfField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label">Operator</label><select id="${pfx}IfOp" class="input-ctrl full">${["equals", "not_equals", "exists", "not_exists", "contains", "gt", "lt"].map((o) => `<option value="${o}" ${op === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Expected Value</label><input id="${pfx}IfVal" class="input-ctrl full" type="text" value="${esc(valStr)}" /></div>`;
+    } else if (node.type === "switch") {
+      const cases = Array.isArray(cfg.cases) ? cfg.cases : [];
+      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="${pfx}SwField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label"><span>Cases</span><button id="${pfx}SwAdd" class="btn btn-sm" type="button">+ Case</button></label>${cases.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;"><input class="input-ctrl full" data-sw-case="${i}" value="${esc(c?.value ?? "")}" /><button class="btn btn-sm btn-danger" data-sw-del="${i}" type="button">&times;</button></div>`).join("")}</div>`;
+    } else if (node.type === "loop_items") html += `<div class="form-group"><label class="form-label">Array Path</label><input id="${pfx}LoopPath" class="input-ctrl full" type="text" value="${esc(cfg.items_path || "items")}" /></div><div class="form-group"><label class="form-label">Batch Size</label><input id="${pfx}LoopBatch" class="input-ctrl full" type="number" min="1" max="50" value="${Number(cfg.batch_size ?? 1)}" /></div>`;
+    else if (node.type === "delay") html += `<div class="form-group"><label class="form-label">Delay (ms)</label><input id="${pfx}DelayMs" class="input-ctrl full" type="number" min="0" max="10000" value="${Number(cfg.ms ?? 500)}" /></div>`;
+    else if (node.type === "data_table") html += `<div class="form-group"><label class="form-label">Table Name</label><input id="${pfx}TblName" class="input-ctrl full" type="text" value="${esc(cfg.table_name || "")}" /></div><div class="form-group"><label class="form-label">Operation</label><select id="${pfx}TblOp" class="input-ctrl full">${["insert", "list", "find", "delete"].map((o) => `<option value="${o}" ${(cfg.operation || "insert") === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Config JSON</label><textarea id="${pfx}TblCfg" class="code-textarea">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
+    else if (node.type === "ai_agent" || node.type === "llm_chat") {
+      const tools = Array.isArray(cfg.tools) ? cfg.tools : [];
+      html += `<div class="form-group"><label class="form-label">AI Credential</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Provider</label><select id="${pfx}AiProv" class="input-ctrl full">${["openai", "anthropic", "gemini", "ollama"].map((p) => `<option value="${p}" ${(cfg.provider || "openai") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Model</label><input id="${pfx}AiModel" class="input-ctrl full" type="text" value="${esc(cfg.model || "gpt-4o-mini")}" /></div><div class="form-group"><label class="form-label">System Prompt</label><textarea id="${pfx}AiSys" class="code-textarea">${esc(cfg.system_prompt || "")}</textarea></div><div class="form-group"><label class="form-label">User Prompt</label><textarea id="${pfx}AiPrompt" class="code-textarea">${esc(cfg.prompt || "{{message}}")}</textarea></div>${node.type === "ai_agent" ? `<div class="form-group"><label class="form-label">Memory Session Key</label><input id="${pfx}AiSess" class="input-ctrl full" type="text" value="${esc(cfg.session_key || "")}" /></div><div class="form-group"><label class="form-label">Tools</label><div style="display:flex;flex-wrap:wrap;gap:8px;">${["calculator", "current_time", "http_fetch", "data_table_lookup", "data_table_insert"].map((t) => `<label style="font-size:12px;"><input type="checkbox" data-ai-tool="${t}" ${tools.includes(t) ? "checked" : ""} /> ${t}</label>`).join("")}</div></div>` : ""}`;
+    } else if (node.type === "webhook_forward") html += `<div class="form-group"><label class="form-label">Credential</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Target URL</label><input id="${pfx}FwdUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div>`;
+    else if (node.type === "log") html += `<div class="form-group"><label class="form-label">Log Message</label><input id="${pfx}LogMsg" class="input-ctrl full" type="text" value="${esc(cfg.message || "")}" /></div>`;
+
+    body.innerHTML = html;
+    $(`${pfx}NodeName`).addEventListener("input", (e) => { node.name = e.target.value; onTitleChange(node.name || def.label); markEditorDirty(); renderEditorCanvas(); });
+    if ($(`${pfx}CredId`)) $(`${pfx}CredId`).addEventListener("change", (e) => { node.credential_id = e.target.value || null; markEditorDirty(); });
+    const bindJsonArea = (id, fn) => { const el = $(id); if (el) el.addEventListener("change", () => { try { fn(JSON.parse(el.value || "{}")); markEditorDirty(); renderEditorCanvas(); } catch (err) { toast("Invalid JSON: " + err.message, true); } }); };
+    if (node.type === "schedule_trigger") $(`${pfx}SchedSec`).addEventListener("input", (e) => { node.config.interval_seconds = Math.max(15, Number(e.target.value) || 60); markEditorDirty(); renderEditorCanvas(); });
+    else if (node.type === "event_trigger" || node.type === "emit_event") $(`${pfx}EvtName`).addEventListener("input", (e) => { node.config.event_name = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    else if (node.type === "http_request") { $(`${pfx}HttpMethod`).addEventListener("change", (e) => { node.config.method = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}HttpUrl`).addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea(`${pfx}HttpHeaders`, (p) => { node.config.headers = p; }); $(`${pfx}HttpBody`).addEventListener("change", (e) => { const r = e.target.value.trim(); if (!r) node.config.body = null; else { try { node.config.body = JSON.parse(r); } catch { node.config.body = e.target.value; } } markEditorDirty(); }); }
+    else if (node.type === "set_json") { $(`${pfx}SetMode`).addEventListener("change", (e) => { node.config.mode = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea(`${pfx}SetFields`, (p) => { node.config.fields = p; }); }
+    else if (node.type === "code_transform") { $(`${pfx}TransOp`).addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea(`${pfx}TransCfg`, (p) => { node.config = p; }); }
+    else if (node.type === "if_condition") { $(`${pfx}IfField`).addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}IfOp`).addEventListener("change", (e) => { node.config.operator = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}IfVal`).addEventListener("input", (e) => { const r = e.target.value; node.config.value = r === "true" ? true : r === "false" ? false : (r !== "" && !Number.isNaN(Number(r)) ? Number(r) : r); markEditorDirty(); renderEditorCanvas(); }); }
+    else if (node.type === "switch") { $(`${pfx}SwField`).addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}SwAdd`).addEventListener("click", () => { node.config.cases = Array.isArray(node.config.cases) ? node.config.cases : []; node.config.cases.push({ value: `case_${node.config.cases.length}` }); markEditorDirty(); renderEditorCanvas(); onSelfRedraw(); }); body.querySelectorAll("[data-sw-case]").forEach((i) => i.addEventListener("input", () => { node.config.cases[Number(i.dataset.swCase)] = { value: i.value }; markEditorDirty(); renderEditorCanvas(); })); body.querySelectorAll("[data-sw-del]").forEach((b) => b.addEventListener("click", () => { node.config.cases.splice(Number(b.dataset.swDel), 1); markEditorDirty(); renderEditorCanvas(); onSelfRedraw(); })); }
+    else if (node.type === "loop_items") { $(`${pfx}LoopPath`).addEventListener("input", (e) => { node.config.items_path = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}LoopBatch`).addEventListener("input", (e) => { node.config.batch_size = Math.max(1, Number(e.target.value) || 1); markEditorDirty(); renderEditorCanvas(); }); }
+    else if (node.type === "delay") $(`${pfx}DelayMs`).addEventListener("input", (e) => { node.config.ms = Math.min(10000, Math.max(0, Number(e.target.value) || 0)); markEditorDirty(); renderEditorCanvas(); });
+    else if (node.type === "data_table") { $(`${pfx}TblName`).addEventListener("input", (e) => { node.config.table_name = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}TblOp`).addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea(`${pfx}TblCfg`, (p) => { node.config = p; }); }
+    else if (node.type === "ai_agent" || node.type === "llm_chat") { $(`${pfx}AiProv`).addEventListener("change", (e) => { node.config.provider = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}AiModel`).addEventListener("input", (e) => { node.config.model = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}AiSys`).addEventListener("input", (e) => { node.config.system_prompt = e.target.value; markEditorDirty(); }); $(`${pfx}AiPrompt`).addEventListener("input", (e) => { node.config.prompt = e.target.value; markEditorDirty(); }); if ($(`${pfx}AiSess`)) $(`${pfx}AiSess`).addEventListener("input", (e) => { node.config.session_key = e.target.value; markEditorDirty(); }); body.querySelectorAll("[data-ai-tool]").forEach((c) => c.addEventListener("change", () => { node.config.tools = Array.from(body.querySelectorAll("[data-ai-tool]:checked")).map((x) => x.dataset.aiTool); markEditorDirty(); })); }
+    else if (node.type === "webhook_forward") $(`${pfx}FwdUrl`).addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    else if (node.type === "log") $(`${pfx}LogMsg`).addEventListener("input", (e) => { node.config.message = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+  }
+
+  function renderRightInspector() {
+    const titleEl = $("inspTitle"), bodyEl = $("inspBody");
+    if (!titleEl || !bodyEl) return;
+    document.querySelectorAll(".insp-tab").forEach((b) => b.classList.toggle("active", b.dataset.itab === state.editor.inspectorTab));
+    const node = state.editor.nodes.find((n) => n.id === state.editor.selectedNodeId) || state.editor.nodes[0];
+    if (!node) {
+      titleEl.textContent = "Select a Node";
+      bodyEl.innerHTML = `<div class="empty-state">Add a node from the left library to configure parameters and inspect JSON payloads.</div>`;
+      return;
+    }
+    const def = NODE_DEFS[node.type] || NODE_DEFS.log;
+    titleEl.textContent = node.name || def.label;
+    if (state.editor.inspectorTab === "io") {
+      const step = state.editor.activeRun?.steps?.find((s) => s.node_id === node.id);
+      let sampleIn = {}; try { sampleIn = JSON.parse($("testPayloadInput").value || "{}"); } catch { sampleIn = {}; }
+      const inputData = step ? step.input : sampleIn;
+      const outData = step ? step.output : { note: "Run Test Workflow to inspect live output for this node." };
+      bodyEl.innerHTML = `
+        <div class="form-group"><div class="mini-label">Input Payload</div><pre class="code-pre">${esc(JSON.stringify(inputData ?? {}, null, 2))}</pre></div>
+        <div class="form-group"><div class="mini-label" style="color:var(--cyan);">Output Payload ${step ? `(${esc(step.status)} · ${step.duration_ms}ms)` : ""}</div><pre class="code-pre">${esc(JSON.stringify(outData ?? {}, null, 2))}</pre></div>
+      `;
+      return;
+    }
+    renderNodeConfigBody(bodyEl, node, state.editor.inspectorTab, "ri", (t) => { titleEl.textContent = t; }, renderRightInspector);
+  }
+
   function renderNodeModal() {
     const node = state.editor.nodes.find((n) => n.id === state.editor.modalNodeId); if (!node) return;
     const def = NODE_DEFS[node.type] || NODE_DEFS.log, step = state.editor.activeRun?.steps?.find((s) => s.node_id === node.id);
-    $("modalGlyph").className = `node-glyph ${glyphClass(def.cat)}`; $("modalGlyph").textContent = def.glyph;
+    $("modalGlyph").className = `node-glyph ${glyphClass(def.cat)}`; $("modalGlyph").innerHTML = `<span class="material-symbols-outlined">${esc(def.icon || "extension")}</span>`;
     $("modalTitle").textContent = node.name || def.label; $("modalTypeTag").textContent = node.type; $("modalNodeIdHint").textContent = node.id;
     document.querySelectorAll(".msubtab").forEach((b) => b.classList.toggle("active", b.dataset.mtab === state.editor.modalSubtab));
 
@@ -1290,61 +1427,7 @@
     if (step) { $("modalOutputStatus").innerHTML = `<span class="badge badge-${esc(step.status)}">${esc(step.status)} · ${step.duration_ms}ms</span>`; $("modalOutputDetail").textContent = step.detail || ""; $("modalOutputJson").textContent = JSON.stringify(step.output ?? {}, null, 2); }
     else { $("modalOutputStatus").innerHTML = ""; $("modalOutputDetail").textContent = "Not executed yet."; $("modalOutputJson").textContent = "Click 'Execute Workflow' to inspect output."; }
 
-    const body = $("modalParamsBody");
-    if (state.editor.modalSubtab === "settings") {
-      body.innerHTML = `<div class="form-group"><label class="form-label">Disable Node</label><select id="mSetDisabled" class="input-ctrl full"><option value="false" ${!node.disabled ? "selected" : ""}>Enabled</option><option value="true" ${node.disabled ? "selected" : ""}>Disabled</option></select></div><div class="form-group"><label class="form-label">Retry On Fail</label><select id="mSetRetry" class="input-ctrl full"><option value="false" ${!node.retry_on_fail ? "selected" : ""}>Off</option><option value="true" ${node.retry_on_fail ? "selected" : ""}>On</option></select></div><div class="form-group"><label class="form-label">Max Retries</label><input id="mSetMaxRetries" class="input-ctrl full" type="number" min="1" max="5" value="${node.max_retries || 2}" /></div><div class="form-group"><label class="form-label">Wait (ms)</label><input id="mSetRetryDelay" class="input-ctrl full" type="number" min="100" max="5000" value="${node.retry_delay_ms || 500}" /></div><div class="form-group"><label class="form-label">On Error</label><select id="mSetContinue" class="input-ctrl full"><option value="false" ${!node.continue_on_fail ? "selected" : ""}>Stop</option><option value="true" ${node.continue_on_fail ? "selected" : ""}>Continue</option></select></div><div class="form-group"><label class="form-label">Notes</label><textarea id="mSetNotes" class="code-textarea">${esc(node.notes || "")}</textarea></div>`;
-      $("mSetDisabled").addEventListener("change", (e) => { node.disabled = e.target.value === "true"; markEditorDirty(); renderEditorCanvas(); });
-      $("mSetRetry").addEventListener("change", (e) => { node.retry_on_fail = e.target.value === "true"; markEditorDirty(); });
-      $("mSetMaxRetries").addEventListener("input", (e) => { node.max_retries = Number(e.target.value) || 2; markEditorDirty(); });
-      $("mSetRetryDelay").addEventListener("input", (e) => { node.retry_delay_ms = Number(e.target.value) || 500; markEditorDirty(); });
-      $("mSetContinue").addEventListener("change", (e) => { node.continue_on_fail = e.target.value === "true"; markEditorDirty(); });
-      $("mSetNotes").addEventListener("input", (e) => { node.notes = e.target.value; markEditorDirty(); });
-      return;
-    }
-
-    const cfg = node.config || {};
-    const credOptions = `<option value="">-- None --</option>` + state.credentials.map((c) => `<option value="${esc(c.id)}" ${node.credential_id === c.id ? "selected" : ""}>${esc(c.name)} (${esc(c.cred_type)})</option>`).join("");
-    let html = `<div class="form-group"><label class="form-label">Node Name</label><input id="mNodeName" class="input-ctrl full" type="text" value="${esc(node.name || "")}" /></div>`;
-    if (node.type === "webhook_trigger") html += `<div class="form-group"><label class="form-label">Webhook URL</label><input class="input-ctrl full" readonly value="${esc(state.editor.id ? `${location.origin}/webhook/${state.editor.id}` : "Save workflow first")}" /></div>`;
-    else if (node.type === "schedule_trigger") html += `<div class="form-group"><label class="form-label">Interval (sec, min 15)</label><input id="mSchedSec" class="input-ctrl full" type="number" min="15" value="${Number(cfg.interval_seconds ?? 60)}" /></div>`;
-    else if (node.type === "event_trigger" || node.type === "emit_event") html += `<div class="form-group"><label class="form-label">Event Name</label><input id="mEvtName" class="input-ctrl full" type="text" value="${esc(cfg.event_name || "")}" /></div>`;
-    else if (node.type === "http_request") {
-      const bodyStr = cfg.body == null ? "" : typeof cfg.body === "string" ? cfg.body : JSON.stringify(cfg.body, null, 2);
-      html += `<div class="form-group"><label class="form-label">Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Method</label><select id="mHttpMethod" class="input-ctrl full">${["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => `<option value="${m}" ${(cfg.method || "GET") === m ? "selected" : ""}>${m}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">URL</label><input id="mHttpUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div><div class="form-group"><label class="form-label">Headers (JSON)</label><textarea id="mHttpHeaders" class="code-textarea">${esc(JSON.stringify(cfg.headers || {}, null, 2))}</textarea></div><div class="form-group"><label class="form-label">Body</label><textarea id="mHttpBody" class="code-textarea">${esc(bodyStr)}</textarea></div>`;
-    } else if (node.type === "set_json") html += `<div class="form-group"><label class="form-label">Mode</label><select id="mSetMode" class="input-ctrl full"><option value="merge" ${(cfg.mode || "merge") === "merge" ? "selected" : ""}>Merge</option><option value="replace" ${cfg.mode === "replace" ? "selected" : ""}>Replace</option></select></div><div class="form-group"><label class="form-label">Fields (JSON)</label><textarea id="mSetFields" class="code-textarea" style="min-height:170px;">${esc(JSON.stringify(cfg.fields || {}, null, 2))}</textarea></div>`;
-    else if (node.type === "code_transform") html += `<div class="form-group"><label class="form-label">Operation</label><select id="mTransOp" class="input-ctrl full">${["pick", "omit", "template", "filter_array"].map((o) => `<option value="${o}" ${(cfg.operation || "pick") === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Config JSON</label><textarea id="mTransCfg" class="code-textarea" style="min-height:170px;">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
-    else if (node.type === "if_condition") {
-      const op = cfg.operator || "equals", valStr = cfg.value == null ? "" : typeof cfg.value === "string" ? cfg.value : JSON.stringify(cfg.value);
-      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="mIfField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label">Operator</label><select id="mIfOp" class="input-ctrl full">${["equals", "not_equals", "exists", "not_exists", "contains", "gt", "lt"].map((o) => `<option value="${o}" ${op === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Expected Value</label><input id="mIfVal" class="input-ctrl full" type="text" value="${esc(valStr)}" /></div>`;
-    } else if (node.type === "switch") {
-      const cases = Array.isArray(cfg.cases) ? cfg.cases : [];
-      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="mSwField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label"><span>Cases</span><button id="mSwAdd" class="btn btn-sm" type="button">+ Case</button></label>${cases.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;"><input class="input-ctrl full" data-sw-case="${i}" value="${esc(c?.value ?? "")}" /><button class="btn btn-sm btn-danger" data-sw-del="${i}" type="button">&times;</button></div>`).join("")}</div>`;
-    } else if (node.type === "loop_items") html += `<div class="form-group"><label class="form-label">Array Path</label><input id="mLoopPath" class="input-ctrl full" type="text" value="${esc(cfg.items_path || "items")}" /></div><div class="form-group"><label class="form-label">Batch Size</label><input id="mLoopBatch" class="input-ctrl full" type="number" min="1" max="50" value="${Number(cfg.batch_size ?? 1)}" /></div>`;
-    else if (node.type === "delay") html += `<div class="form-group"><label class="form-label">Delay (ms)</label><input id="mDelayMs" class="input-ctrl full" type="number" min="0" max="10000" value="${Number(cfg.ms ?? 500)}" /></div>`;
-    else if (node.type === "data_table") html += `<div class="form-group"><label class="form-label">Table Name</label><input id="mTblName" class="input-ctrl full" type="text" value="${esc(cfg.table_name || "")}" /></div><div class="form-group"><label class="form-label">Operation</label><select id="mTblOp" class="input-ctrl full">${["insert", "list", "find", "delete"].map((o) => `<option value="${o}" ${(cfg.operation || "insert") === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Config JSON</label><textarea id="mTblCfg" class="code-textarea">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
-    else if (node.type === "ai_agent" || node.type === "llm_chat") {
-      const tools = Array.isArray(cfg.tools) ? cfg.tools : [];
-      html += `<div class="form-group"><label class="form-label">AI Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Provider</label><select id="mAiProv" class="input-ctrl full">${["openai", "anthropic", "gemini", "ollama"].map((p) => `<option value="${p}" ${(cfg.provider || "openai") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Model</label><input id="mAiModel" class="input-ctrl full" type="text" value="${esc(cfg.model || "gpt-4o-mini")}" /></div><div class="form-group"><label class="form-label">System Prompt</label><textarea id="mAiSys" class="code-textarea">${esc(cfg.system_prompt || "")}</textarea></div><div class="form-group"><label class="form-label">User Prompt</label><textarea id="mAiPrompt" class="code-textarea">${esc(cfg.prompt || "{{message}}")}</textarea></div>${node.type === "ai_agent" ? `<div class="form-group"><label class="form-label">Memory Session Key</label><input id="mAiSess" class="input-ctrl full" type="text" value="${esc(cfg.session_key || "")}" /></div><div class="form-group"><label class="form-label">Tools</label><div style="display:flex;flex-wrap:wrap;gap:8px;">${["calculator", "current_time", "http_fetch", "data_table_lookup", "data_table_insert"].map((t) => `<label style="font-size:12px;"><input type="checkbox" data-ai-tool="${t}" ${tools.includes(t) ? "checked" : ""} /> ${t}</label>`).join("")}</div></div>` : ""}`;
-    } else if (node.type === "webhook_forward") html += `<div class="form-group"><label class="form-label">Credential</label><select id="mCredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Target URL</label><input id="mFwdUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div>`;
-    else if (node.type === "log") html += `<div class="form-group"><label class="form-label">Log Message</label><input id="mLogMsg" class="input-ctrl full" type="text" value="${esc(cfg.message || "")}" /></div>`;
-
-    body.innerHTML = html;
-    $("mNodeName").addEventListener("input", (e) => { node.name = e.target.value; $("modalTitle").textContent = node.name || def.label; markEditorDirty(); renderEditorCanvas(); });
-    if ($("mCredId")) $("mCredId").addEventListener("change", (e) => { node.credential_id = e.target.value || null; markEditorDirty(); });
-    const bindJsonArea = (id, fn) => { const el = $(id); if (el) el.addEventListener("change", () => { try { fn(JSON.parse(el.value || "{}")); markEditorDirty(); renderEditorCanvas(); } catch (err) { toast("Invalid JSON: " + err.message, true); } }); };
-    if (node.type === "schedule_trigger") $("mSchedSec").addEventListener("input", (e) => { node.config.interval_seconds = Math.max(15, Number(e.target.value) || 60); markEditorDirty(); renderEditorCanvas(); });
-    else if (node.type === "event_trigger" || node.type === "emit_event") $("mEvtName").addEventListener("input", (e) => { node.config.event_name = e.target.value; markEditorDirty(); renderEditorCanvas(); });
-    else if (node.type === "http_request") { $("mHttpMethod").addEventListener("change", (e) => { node.config.method = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mHttpUrl").addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea("mHttpHeaders", (p) => { node.config.headers = p; }); $("mHttpBody").addEventListener("change", (e) => { const r = e.target.value.trim(); if (!r) node.config.body = null; else { try { node.config.body = JSON.parse(r); } catch { node.config.body = e.target.value; } } markEditorDirty(); }); }
-    else if (node.type === "set_json") { $("mSetMode").addEventListener("change", (e) => { node.config.mode = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea("mSetFields", (p) => { node.config.fields = p; }); }
-    else if (node.type === "code_transform") { $("mTransOp").addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea("mTransCfg", (p) => { node.config = p; }); }
-    else if (node.type === "if_condition") { $("mIfField").addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mIfOp").addEventListener("change", (e) => { node.config.operator = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mIfVal").addEventListener("input", (e) => { const r = e.target.value; node.config.value = r === "true" ? true : r === "false" ? false : (r !== "" && !Number.isNaN(Number(r)) ? Number(r) : r); markEditorDirty(); renderEditorCanvas(); }); }
-    else if (node.type === "switch") { $("mSwField").addEventListener("input", (e) => { node.config.field = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mSwAdd").addEventListener("click", () => { node.config.cases = Array.isArray(node.config.cases) ? node.config.cases : []; node.config.cases.push({ value: `case_${node.config.cases.length}` }); markEditorDirty(); renderEditorCanvas(); renderNodeModal(); }); body.querySelectorAll("[data-sw-case]").forEach((i) => i.addEventListener("input", () => { node.config.cases[Number(i.dataset.swCase)] = { value: i.value }; markEditorDirty(); renderEditorCanvas(); })); body.querySelectorAll("[data-sw-del]").forEach((b) => b.addEventListener("click", () => { node.config.cases.splice(Number(b.dataset.swDel), 1); markEditorDirty(); renderEditorCanvas(); renderNodeModal(); })); }
-    else if (node.type === "loop_items") { $("mLoopPath").addEventListener("input", (e) => { node.config.items_path = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mLoopBatch").addEventListener("input", (e) => { node.config.batch_size = Math.max(1, Number(e.target.value) || 1); markEditorDirty(); renderEditorCanvas(); }); }
-    else if (node.type === "delay") $("mDelayMs").addEventListener("input", (e) => { node.config.ms = Math.min(10000, Math.max(0, Number(e.target.value) || 0)); markEditorDirty(); renderEditorCanvas(); });
-    else if (node.type === "data_table") { $("mTblName").addEventListener("input", (e) => { node.config.table_name = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mTblOp").addEventListener("change", (e) => { node.config.operation = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea("mTblCfg", (p) => { node.config = p; }); }
-    else if (node.type === "ai_agent" || node.type === "llm_chat") { $("mAiProv").addEventListener("change", (e) => { node.config.provider = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mAiModel").addEventListener("input", (e) => { node.config.model = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $("mAiSys").addEventListener("input", (e) => { node.config.system_prompt = e.target.value; markEditorDirty(); }); $("mAiPrompt").addEventListener("input", (e) => { node.config.prompt = e.target.value; markEditorDirty(); }); if ($("mAiSess")) $("mAiSess").addEventListener("input", (e) => { node.config.session_key = e.target.value; markEditorDirty(); }); body.querySelectorAll("[data-ai-tool]").forEach((c) => c.addEventListener("change", () => { node.config.tools = Array.from(body.querySelectorAll("[data-ai-tool]:checked")).map((x) => x.dataset.aiTool); markEditorDirty(); })); }
-    else if (node.type === "webhook_forward") $("mFwdUrl").addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); });
-    else if (node.type === "log") $("mLogMsg").addEventListener("input", (e) => { node.config.message = e.target.value; markEditorDirty(); renderEditorCanvas(); });
+    renderNodeConfigBody($("modalParamsBody"), node, state.editor.modalSubtab, "m", (t) => { $("modalTitle").textContent = t; renderRightInspector(); }, renderNodeModal);
   }
 
   // ---------------- EXECUTIONS, CREDS, VARS, TABLES, TEMPLATES, SETTINGS ----------------
@@ -1462,10 +1545,42 @@
 
   $("themeToggleBtn").addEventListener("click", toggleTheme);
   $("landingThemeBtn").addEventListener("click", toggleTheme);
+  if ($("topbarThemeBtn")) $("topbarThemeBtn").addEventListener("click", toggleTheme);
+  if ($("topbarSearchInput")) $("topbarSearchInput").addEventListener("click", openCommandPalette);
+  if ($("topbarAiQuickBtn")) $("topbarAiQuickBtn").addEventListener("click", async () => { startNewWorkflowInEditor(); openAiDrawer(); });
+
   $("landingLoginBtn").addEventListener("click", () => openAuthModal("login"));
   $("landingSignupBtn").addEventListener("click", () => openAuthModal("register"));
   $("heroStartFreeBtn").addEventListener("click", () => openAuthModal("register"));
+  if ($("landingOpenEditorBtn")) $("landingOpenEditorBtn").addEventListener("click", () => openAuthModal("register"));
+  if ($("landingBrowseTplBtn")) $("landingBrowseTplBtn").addEventListener("click", () => openAuthModal("register"));
+  document.querySelectorAll(".landing-try-btn").forEach((b) => b.addEventListener("click", () => openAuthModal("register")));
   $("authCloseBtn").addEventListener("click", closeAuthModal);
+
+  if ($("dashAiForm")) {
+    $("dashAiForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const prompt = ($("dashAiPrompt").value || "").trim();
+      if (!prompt) return toast("Describe the workflow you want AI to build", true);
+      $("dashAiSubmitBtn").disabled = true;
+      try {
+        const res = await api("/api/ai/assist", { method: "POST", body: JSON.stringify({ action: "generate_workflow", prompt }) });
+        startNewWorkflowInEditor();
+        state.editor.name = res.name || "AI Generated Flow";
+        state.editor.nodes = res.nodes || [];
+        state.editor.connections = res.connections || [];
+        markEditorDirty();
+        renderEditorAll();
+        fitView();
+        $("dashAiPrompt").value = "";
+        toast("Generated AI workflow draft in Studio");
+      } catch (err) { toast(err.message, true); }
+      finally { $("dashAiSubmitBtn").disabled = false; }
+    });
+  }
+
+  document.querySelectorAll(".insp-tab").forEach((b) => b.addEventListener("click", () => { state.editor.inspectorTab = b.dataset.itab; renderRightInspector(); }));
+  if ($("inspExpandModalBtn")) $("inspExpandModalBtn").addEventListener("click", () => { const nid = state.editor.selectedNodeId || state.editor.nodes[0]?.id; if (nid) openNodeModal(nid); });
 
   $("sidebarUpgradeBtn").addEventListener("click", () => switchView("billing"));
   $("dashUpgradeBtn").addEventListener("click", () => switchView("billing"));
@@ -1526,13 +1641,22 @@
   $("editorBackBtn").addEventListener("click", () => switchView("workflows"));
   $("editorNameInput").addEventListener("input", (e) => { state.editor.name = e.target.value; markEditorDirty(); });
   $("editorTagsInput").addEventListener("input", (e) => { state.editor.tags = e.target.value.split(",").map((s) => s.trim()).filter(Boolean); markEditorDirty(); });
-  $("editorActiveToggle").addEventListener("change", (e) => { state.editor.active = e.target.checked; $("editorActiveLabel").textContent = e.target.checked ? "Active" : "Inactive"; markEditorDirty(); });
+  $("editorActiveToggle").addEventListener("change", (e) => { state.editor.active = e.target.checked; $("editorActiveLabel").textContent = e.target.checked ? "Active" : "Inactive"; if ($("editorLiveStatusDot")) $("editorLiveStatusDot").classList.toggle("active", e.target.checked); markEditorDirty(); });
   $("editorSaveBtn").addEventListener("click", saveEditorWorkflow);
   $("editorRunBtn").addEventListener("click", executeEditorWorkflow);
   $("modalExecuteBtn").addEventListener("click", executeEditorWorkflow);
   $("undoBtn").addEventListener("click", undoEditor);
   $("redoBtn").addEventListener("click", redoEditor);
-  $("openNodeLibraryBtn").addEventListener("click", () => { state.editor.pendingConnect = null; openNodeLibraryDrawer(); });
+  $("openNodeLibraryBtn").addEventListener("click", () => {
+    const studio = document.querySelector(".editor-studio-grid");
+    if (studio && innerWidth > 960) {
+      studio.classList.toggle("lib-collapsed");
+      if (!studio.classList.contains("lib-collapsed")) $("nodeSearchInput").focus();
+    } else {
+      state.editor.pendingConnect = null;
+      openNodeLibraryDrawer();
+    }
+  });
   $("emptyAddFirstNodeBtn").addEventListener("click", () => { state.editor.pendingConnect = null; openNodeLibraryDrawer(); });
   $("emptyAiGenBtn").addEventListener("click", openAiDrawer);
   $("openAiDrawerBtn").addEventListener("click", openAiDrawer);

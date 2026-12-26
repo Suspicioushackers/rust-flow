@@ -33,6 +33,8 @@ pub struct WorkflowNode {
     #[serde(default)]
     pub continue_on_fail: bool,
     #[serde(default)]
+    pub pinned_data: Option<Value>,
+    #[serde(default)]
     pub config: Value,
 }
 
@@ -55,14 +57,21 @@ pub enum NodeType {
     HttpRequest,
     SetJson,
     CodeTransform,
+    FilterSort,
+    SplitOut,
     IfCondition,
     Switch,
     LoopItems,
     Merge,
     Delay,
+    WaitApproval,
+    SubWorkflow,
     WebhookForward,
     EmitEvent,
     DataTable,
+    VectorMemory,
+    McpClient,
+    IntegrationAction,
     AiAgent,
     LlmChat,
     Log,
@@ -78,14 +87,21 @@ impl NodeType {
             NodeType::HttpRequest => "http_request",
             NodeType::SetJson => "set_json",
             NodeType::CodeTransform => "code_transform",
+            NodeType::FilterSort => "filter_sort",
+            NodeType::SplitOut => "split_out",
             NodeType::IfCondition => "if_condition",
             NodeType::Switch => "switch",
             NodeType::LoopItems => "loop_items",
             NodeType::Merge => "merge",
             NodeType::Delay => "delay",
+            NodeType::WaitApproval => "wait_approval",
+            NodeType::SubWorkflow => "sub_workflow",
             NodeType::WebhookForward => "webhook_forward",
             NodeType::EmitEvent => "emit_event",
             NodeType::DataTable => "data_table",
+            NodeType::VectorMemory => "vector_memory",
+            NodeType::McpClient => "mcp_client",
+            NodeType::IntegrationAction => "integration_action",
             NodeType::AiAgent => "ai_agent",
             NodeType::LlmChat => "llm_chat",
             NodeType::Log => "log",
@@ -94,13 +110,20 @@ impl NodeType {
 
     pub fn required_feature(&self) -> Option<&'static str> {
         match self {
-            NodeType::AiAgent | NodeType::LlmChat => Some("ai_nodes"),
+            NodeType::AiAgent
+            | NodeType::LlmChat
+            | NodeType::VectorMemory
+            | NodeType::McpClient => Some("ai_nodes"),
             NodeType::ScheduleTrigger | NodeType::EventTrigger | NodeType::EmitEvent => {
                 Some("schedules")
             }
             NodeType::LoopItems
             | NodeType::Switch
             | NodeType::CodeTransform
+            | NodeType::FilterSort
+            | NodeType::SplitOut
+            | NodeType::SubWorkflow
+            | NodeType::WaitApproval
             | NodeType::Merge
             | NodeType::DataTable => Some("advanced_nodes"),
             _ => None,
@@ -197,15 +220,12 @@ pub struct SubscriptionRow {
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct InvoiceRow {
     pub id: Uuid,
-    pub invoice_number: String,
     pub workspace_id: Uuid,
     pub plan_id: String,
-    pub billing_cycle: String,
     pub amount_cents: i32,
     pub currency: String,
     pub status: String,
     pub description: String,
-    pub payment_method: String,
     pub created_at: String,
 }
 
@@ -220,7 +240,23 @@ pub struct WorkflowRow {
     pub nodes: Value,
     pub connections: Value,
     pub settings: Value,
+    pub sticky_notes: Value,
+    pub error_workflow_id: Option<Uuid>,
+    pub version: i32,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct WorkflowVersionRow {
+    pub id: Uuid,
+    pub workflow_id: Uuid,
+    pub version: i32,
+    pub name: String,
+    pub nodes: Value,
+    pub connections: Value,
+    pub sticky_notes: Value,
+    pub created_by_email: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -236,7 +272,22 @@ pub struct ExecutionRow {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ApprovalRequestRow {
+    pub id: Uuid,
+    pub execution_id: Uuid,
+    pub workflow_id: Uuid,
+    pub workspace_id: Uuid,
+    pub node_id: String,
+    pub title: String,
+    pub message: String,
+    pub status: String,
+    pub payload: Value,
+    pub decided_by: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct CredentialSummary {
     pub id: Uuid,
     pub workspace_id: Uuid,
