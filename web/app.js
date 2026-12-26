@@ -10,8 +10,12 @@
     if_condition: { cat: "Flow", glyph: "IF", icon: "call_split", label: "IF Condition", desc: "Route True / False branches", hasInput: true, outputs: [{ id: "true", label: "TRUE" }, { id: "false", label: "FALSE" }], defaultConfig: () => ({ field: "user.plan", operator: "equals", value: "pro" }) },
     switch: { cat: "Flow", glyph: "SW", icon: "alt_route", label: "Switch", desc: "Route multiple cases", reqFeature: "advanced_nodes", hasInput: true, outputs: null, defaultConfig: () => ({ field: "event", cases: [{ value: "signup" }, { value: "upgrade" }] }) },
     loop_items: { cat: "Flow", glyph: "LOOP", icon: "repeat", label: "Loop Over Items", desc: "Split array & iterate batches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "loop", label: "LOOP" }, { id: "done", label: "DONE" }], defaultConfig: () => ({ items_path: "items", batch_size: 1 }) },
+    filter_sort: { cat: "Flow", glyph: "FLT", icon: "filter_list", label: "Filter & Sort", desc: "Filter and sort arrays cleanly", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ items_path: "items", filter_field: "status", filter_operator: "equals", filter_value: "active", sort_field: "", sort_direction: "asc" }) },
+    split_out: { cat: "Flow", glyph: "SPLT", icon: "splitscreen", label: "Split Out Items", desc: "Expand array field items", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ field: "items" }) },
     merge: { cat: "Flow", glyph: "MRG", icon: "merge", label: "Merge", desc: "Combine incoming branches", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({}) },
     delay: { cat: "Flow", glyph: "WAIT", icon: "hourglass_empty", label: "Wait / Delay", desc: "Pause execution (max 10s)", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ ms: 500 }) },
+    wait_approval: { cat: "Flow", glyph: "APRV", icon: "verified_user", label: "Human Approval", desc: "Pause until approved by operator", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ title: "Approval Required", message: "Review payload before continuing." }) },
+    sub_workflow: { cat: "Flow", glyph: "SUB", icon: "schema", label: "Sub-Workflow", desc: "Invoke another saved workflow", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ workflow_id: "" }) },
 
     http_request: { cat: "Core", glyph: "HTTP", icon: "http", label: "HTTP Request", desc: "Call any REST API", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ method: "GET", url: "https://httpbin.org/anything?user={{user.name}}", headers: {}, body: null }) },
     set_json: { cat: "Core", glyph: "SET", icon: "edit_note", label: "Edit Fields (Set)", desc: "Set or merge JSON fields", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ mode: "merge", fields: { processed: true, trace_id: "{{$uuid}}" } }) },
@@ -22,8 +26,12 @@
 
     data_table: { cat: "Data", glyph: "TBL", icon: "table_chart", label: "Data Table", desc: "Insert, find, list, delete rows", reqFeature: "advanced_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ table_name: "events", operation: "insert", row: { user: "{{user.name}}", event: "{{event}}" }, limit: 20 }) },
 
+    integration_action: { cat: "Integrations", glyph: "APP", icon: "extension", label: "App Integration", desc: "Run catalog SaaS integration action", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ integration_id: "slack", operation_id: "post_message", params: {}, body: { channel: "#general", text: "{{message}}" } }) },
+
     ai_agent: { cat: "AI", glyph: "AGT", icon: "smart_toy", label: "AI Agent", desc: "Tool-calling LLM + DB memory", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "You are a helpful RustFlow assistant.", prompt: "{{message}}", session_key: "{{session_id}}", memory_window: 10, temperature: 0.2, tools: ["calculator", "current_time", "data_table_lookup", "data_table_insert"] }) },
     llm_chat: { cat: "AI", glyph: "LLM", icon: "neurology", label: "LLM Chat Model", desc: "OpenAI, Anthropic, Gemini, Ollama", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ provider: "openai", model: "gpt-4o-mini", system_prompt: "Be concise.", prompt: "{{message}}", temperature: 0.2 }) },
+    vector_memory: { cat: "AI", glyph: "VEC", icon: "memory", label: "Vector Memory RAG", desc: "Upsert or search workspace embeddings", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ operation: "query", namespace: "default", query: "{{message}}", text: "", top_k: 4 }) },
+    mcp_client: { cat: "AI", glyph: "MCP", icon: "hub", label: "MCP Client", desc: "Call external MCP server tool/JSON-RPC", reqFeature: "ai_nodes", hasInput: true, outputs: [{ id: "main", label: "" }], defaultConfig: () => ({ server_url: "https://example.com/mcp", tool_name: "search", arguments: {} }) },
   };
 
   const CRED_SCHEMAS = {
@@ -53,6 +61,8 @@
     unlockedWdek: null,
     view: "dashboard",
     workflows: [],
+    integrations: [],
+    approvals: [],
     credentials: [],
     variables: [],
     tables: [],
@@ -62,8 +72,8 @@
     executions: [],
     selectedExecId: null,
     editor: {
-      id: null, name: "Untitled Workflow", description: "", tags: [], active: false,
-      nodes: [], connections: [], settings: {}, dirty: false,
+      id: null, name: "Untitled Workflow", description: "", tags: [], active: false, version: 1,
+      nodes: [], connections: [], stickyNotes: [], settings: {}, dirty: false,
       selectedNodeId: null, selectedWireId: null, modalNodeId: null, modalSubtab: "params", inspectorTab: "params",
       panX: 40, panY: 40, zoom: 1, wireDraft: null, pendingConnect: null,
       activeRun: null, liveNodeStates: new Map(), runHistory: [], undoStack: [], redoStack: [],
@@ -279,10 +289,20 @@
   }
 
   async function loadAllWorkspaceData() {
-    const [wfs, creds] = await Promise.all([api("/api/workflows"), api("/api/credentials")]);
+    const [wfs, creds, approvals] = await Promise.all([api("/api/workflows"), api("/api/credentials"), api("/api/approvals").catch(() => [])]);
     state.workflows = wfs;
     state.credentials = creds;
+    state.approvals = approvals;
+    updateApprovalsBadge();
     await switchView(state.view);
+  }
+
+  function updateApprovalsBadge() {
+    const pending = (state.approvals || []).filter((a) => a.status === "pending").length;
+    const badge = $("navApprovalsBadge");
+    if (!badge) return;
+    badge.textContent = String(pending);
+    badge.classList.toggle("hidden", pending === 0);
   }
 
   function connectSSE() {
@@ -319,7 +339,9 @@
 
     if (viewName === "dashboard") await loadDashboard();
     else if (viewName === "workflows") await loadWorkflowsView();
+    else if (viewName === "integrations") await loadIntegrationsView();
     else if (viewName === "executions") await loadGlobalExecutions();
+    else if (viewName === "approvals") await loadApprovalsView();
     else if (viewName === "credentials") await loadCredentialsView();
     else if (viewName === "variables") await loadVariablesView();
     else if (viewName === "tables") await loadTablesView();
@@ -342,20 +364,22 @@
   function renderCommandPalette(q) {
     const query = q.trim().toLowerCase();
     const cmds = [
-      { label: "New Workflow", hint: "Action", run: startNewWorkflowInEditor },
-      { label: "Toggle Dark / Light Theme", hint: "Theme", run: toggleTheme },
-      { label: "Go to Overview Dashboard", hint: "View", run: () => switchView("dashboard") },
-      { label: "Go to Workflows", hint: "View", run: () => switchView("workflows") },
-      { label: "Go to Security & Zero-Knowledge Vault", hint: "Security", run: () => switchView("security") },
-      { label: "Go to Plan & Billing", hint: "Billing", run: () => switchView("billing") },
-      { label: "Go to Templates", hint: "View", run: () => switchView("templates") },
-      ...(state.user?.is_platform_admin ? [{ label: "Go to Platform Admin Console", hint: "Admin", run: () => switchView("admin") }] : []),
-      ...state.workflows.map((w) => ({ label: `Open Workflow: ${w.name}`, hint: w.active ? "Active" : "Draft", run: () => openWorkflowInEditor(w.id) })),
+      { label: "New Workflow", icon: "add_circle", hint: "Action", run: startNewWorkflowInEditor },
+      { label: "Toggle Dark / Light Theme", icon: "contrast", hint: "Theme", run: toggleTheme },
+      { label: "Go to Overview Dashboard", icon: "dashboard", hint: "View", run: () => switchView("dashboard") },
+      { label: "Go to Workflows", icon: "account_tree", hint: "View", run: () => switchView("workflows") },
+      { label: "Go to App Integrations Marketplace", icon: "extension", hint: "Catalog", run: () => switchView("integrations") },
+      { label: "Go to Human Approvals", icon: "verified_user", hint: "Queue", run: () => switchView("approvals") },
+      { label: "Go to Security & Zero-Knowledge Vault", icon: "shield_lock", hint: "Security", run: () => switchView("security") },
+      { label: "Go to Plan & Billing", icon: "payments", hint: "Billing", run: () => switchView("billing") },
+      { label: "Go to Templates", icon: "apps", hint: "View", run: () => switchView("templates") },
+      ...(state.user?.is_platform_admin ? [{ label: "Go to Platform Admin Console", icon: "admin_panel_settings", hint: "Admin", run: () => switchView("admin") }] : []),
+      ...state.workflows.map((w) => ({ label: `Open Workflow: ${w.name}`, icon: "play_arrow", hint: w.active ? "Active" : "Draft", run: () => openWorkflowInEditor(w.id) })),
     ];
     const filtered = cmds.filter((c) => !query || c.label.toLowerCase().includes(query) || c.hint.toLowerCase().includes(query));
     $("cmdPaletteList").innerHTML = filtered.map((c, idx) => `
       <button class="cmd-item" type="button" data-cmd-idx="${idx}">
-        <span>${esc(c.label)}</span>
+        <span style="display:inline-flex;align-items:center;gap:9px;"><span class="material-symbols-outlined" style="font-size:17px;color:var(--cyan);">${esc(c.icon || "bolt")}</span><span>${esc(c.label)}</span></span>
         <span class="badge badge-muted">${esc(c.hint)}</span>
       </button>
     `).join("") || `<div class="empty-state">No matching commands.</div>`;
@@ -860,10 +884,10 @@
   function startNewWorkflowInEditor() {
     const tId = genId("node"), sId = genId("node");
     Object.assign(state.editor, {
-      id: null, name: "New Automation", description: "", tags: ["automation"], active: false,
+      id: null, name: "New Automation", description: "", tags: ["automation"], active: false, version: 1,
       nodes: [{ id: tId, type: "webhook_trigger", name: "Webhook Trigger", x: 120, y: 180, disabled: false, notes: "", config: {} }, { id: sId, type: "set_json", name: "Set Fields", x: 420, y: 180, disabled: false, notes: "", config: { mode: "merge", fields: { status: "ok", trace: "{{$uuid}}" } } }],
       connections: [{ id: genId("edge"), from: tId, from_port: "main", to: sId }],
-      settings: {}, dirty: true, selectedNodeId: null, selectedWireId: null, modalNodeId: null, activeRun: null, liveNodeStates: new Map(), runHistory: [], undoStack: [], redoStack: [],
+      stickyNotes: [], settings: {}, dirty: true, selectedNodeId: null, selectedWireId: null, modalNodeId: null, activeRun: null, liveNodeStates: new Map(), runHistory: [], undoStack: [], redoStack: [],
     });
     switchView("editor");
   }
@@ -873,9 +897,10 @@
     const wf = state.workflows.find((w) => w.id === wfId); if (!wf) return toast("Workflow not found", true);
     const nodes = structuredClone(Array.isArray(wf.nodes) ? wf.nodes : []);
     const connections = structuredClone(Array.isArray(wf.connections) ? wf.connections : []);
+    const stickyNotes = structuredClone(Array.isArray(wf.sticky_notes) ? wf.sticky_notes : []);
     if (nodes.length && nodes.every((n) => !n.x && !n.y)) nodes.forEach((n, i) => { n.x = 100 + i * 290; n.y = 180; });
     if (!connections.length && nodes.length > 1) for (let i = 0; i < nodes.length - 1; i++) connections.push({ id: genId("edge"), from: nodes[i].id, from_port: "main", to: nodes[i + 1].id });
-    Object.assign(state.editor, { id: wf.id, name: wf.name, description: wf.description || "", tags: Array.isArray(wf.tags) ? wf.tags : [], active: Boolean(wf.active), nodes, connections, settings: wf.settings || {}, dirty: false, selectedNodeId: null, selectedWireId: null, modalNodeId: null, activeRun: null, liveNodeStates: new Map(), undoStack: [], redoStack: [] });
+    Object.assign(state.editor, { id: wf.id, name: wf.name, description: wf.description || "", tags: Array.isArray(wf.tags) ? wf.tags : [], active: Boolean(wf.active), version: wf.version || 1, nodes, connections, stickyNotes, settings: wf.settings || {}, dirty: false, selectedNodeId: null, selectedWireId: null, modalNodeId: null, activeRun: null, liveNodeStates: new Map(), undoStack: [], redoStack: [] });
     await switchView("editor");
     await loadEditorRunHistory();
   }
@@ -909,6 +934,13 @@
       case "switch": return `Switch ${cfg.field || "?"}`;
       case "loop_items": return `Loop ${cfg.items_path || "items"} (x${cfg.batch_size || 1})`;
       case "delay": return `Wait ${cfg.ms ?? 500}ms`;
+      case "filter_sort": return `Filter ${cfg.items_path || "items"}`;
+      case "split_out": return `Split ${cfg.field || "items"}`;
+      case "wait_approval": return cfg.title || "Approval Gate";
+      case "sub_workflow": return cfg.workflow_id ? `Call ${cfg.workflow_id.slice(0, 8)}...` : "Select workflow";
+      case "integration_action": return `${cfg.integration_id || "app"} · ${cfg.operation_id || "action"}`;
+      case "vector_memory": return `${cfg.operation || "query"} (${cfg.namespace || "default"})`;
+      case "mcp_client": return `MCP ${cfg.tool_name || "tool"}`;
       case "data_table": return `${cfg.operation || "list"} -> ${cfg.table_name || "?"}`;
       case "ai_agent":
       case "llm_chat": return `${cfg.provider || "openai"} / ${cfg.model || "default"}`;
@@ -918,7 +950,7 @@
       default: return node.type;
     }
   }
-  function glyphClass(cat) { return cat === "Trigger" ? "g-trigger" : cat === "Flow" ? "g-flow" : cat === "Data" ? "g-data" : cat === "AI" ? "g-ai" : "g-core"; }
+  function glyphClass(cat) { return cat === "Trigger" ? "g-trigger" : cat === "Flow" ? "g-flow" : cat === "Data" ? "g-data" : cat === "AI" ? "g-ai" : cat === "Integrations" ? "g-integ" : "g-core"; }
 
   function updateCanvasTransform() {
     const ed = state.editor;
@@ -955,6 +987,7 @@
     $("editorActiveToggle").checked = ed.active;
     $("editorActiveLabel").textContent = ed.active ? "Active" : "Inactive";
     if ($("editorLiveStatusDot")) $("editorLiveStatusDot").classList.toggle("active", ed.active);
+    if ($("editorVersionPill")) $("editorVersionPill").textContent = `v${ed.version || 1}`;
     $("editorDirtyBadge").classList.toggle("hidden", !ed.dirty);
     $("undoBtn").disabled = !ed.undoStack.length;
     $("redoBtn").disabled = !ed.redoStack.length;
@@ -967,10 +1000,51 @@
 
   function renderEditorCanvas() {
     updateCanvasTransform();
+    renderStickyNotes();
     renderEditorNodes();
     renderEditorWires();
     renderMinimap();
     $("emptyCanvasHint").classList.toggle("hidden", state.editor.nodes.length > 0);
+  }
+
+  function renderStickyNotes() {
+    const layer = $("stickyNotesLayer");
+    if (!layer) return;
+    layer.innerHTML = "";
+    (state.editor.stickyNotes || []).forEach((note) => {
+      const box = document.createElement("div");
+      box.className = "sticky-note-card";
+      box.style.left = `${note.x || 120}px`;
+      box.style.top = `${note.y || 60}px`;
+      box.innerHTML = `
+        <div class="sticky-note-head">
+          <span style="display:inline-flex;align-items:center;gap:4px;"><span class="material-symbols-outlined" style="font-size:14px;">sticky_note_2</span> Note</span>
+          <button class="mini-act del" type="button" title="Delete note"><span class="material-symbols-outlined">close</span></button>
+        </div>
+        <textarea class="sticky-note-text" placeholder="Write workflow note...">${esc(note.text || "")}</textarea>
+      `;
+      box.querySelector(".del").addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.editor.stickyNotes = state.editor.stickyNotes.filter((n) => n.id !== note.id);
+        markEditorDirty();
+        renderStickyNotes();
+      });
+      box.querySelector("textarea").addEventListener("input", (e) => { note.text = e.target.value; markEditorDirty(); });
+      box.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("textarea,button")) return;
+        e.stopPropagation();
+        const sx = e.clientX, sy = e.clientY, ox = note.x || 120, oy = note.y || 60;
+        const onMove = (ev) => {
+          note.x = Math.round(ox + (ev.clientX - sx) / state.editor.zoom);
+          note.y = Math.round(oy + (ev.clientY - sy) / state.editor.zoom);
+          box.style.left = `${note.x}px`; box.style.top = `${note.y}px`;
+          markEditorDirty();
+        };
+        const onUp = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", onUp); };
+        window.addEventListener("pointermove", onMove); window.addEventListener("pointerup", onUp);
+      });
+      layer.appendChild(box);
+    });
   }
 
   function renderEditorNodes() {
@@ -986,7 +1060,7 @@
       const outs = getOutputsForNode(node);
 
       const card = document.createElement("div");
-      card.className = "graph-node";
+      card.className = `graph-node cat-${def.cat}`;
       if (!def.hasInput) card.classList.add("trigger-node");
       if (node.disabled) card.classList.add("disabled-node");
       if (node.id === ed.selectedNodeId) card.classList.add("selected");
@@ -998,10 +1072,10 @@
 
       card.innerHTML = `
         <div class="node-float-actions">
-          <button class="mini-act" type="button" data-act="open">&#9998;</button>
-          <button class="mini-act" type="button" data-act="toggle">${node.disabled ? "&#9654;" : "&#9208;"}</button>
-          <button class="mini-act" type="button" data-act="dup">&#10064;</button>
-          <button class="mini-act del" type="button" data-act="del">&times;</button>
+          <button class="mini-act" type="button" data-act="open" title="Inspect node"><span class="material-symbols-outlined">edit</span></button>
+          <button class="mini-act" type="button" data-act="toggle" title="${node.disabled ? "Enable" : "Disable"}"><span class="material-symbols-outlined">${node.disabled ? "play_arrow" : "pause"}</span></button>
+          <button class="mini-act" type="button" data-act="dup" title="Duplicate"><span class="material-symbols-outlined">content_copy</span></button>
+          <button class="mini-act del" type="button" data-act="del" title="Delete"><span class="material-symbols-outlined">delete</span></button>
         </div>
         ${def.hasInput ? `<div class="port-in" data-port-in="${esc(node.id)}"></div>` : ""}
         <div class="ports-out-col">${outsHtml}</div>
@@ -1172,7 +1246,7 @@
   function openAiDrawer() { $("aiAssistDrawer").classList.remove("hidden"); }
 
   function renderNodeLibrary() {
-    const cats = ["All", "Trigger", "Flow", "Core", "Data", "AI"];
+    const cats = ["All", "Trigger", "Flow", "Core", "Data", "Integrations", "AI"];
     if ($("nodeLibCount")) $("nodeLibCount").textContent = `${Object.keys(NODE_DEFS).length} nodes`;
     $("nodeLibraryCats").innerHTML = cats.map((c) => `<button class="cat-pill ${state.libCategory === c ? "active" : ""}" data-lib-cat="${c}" type="button">${c}</button>`).join("");
     $("nodeLibraryCats").querySelectorAll("[data-lib-cat]").forEach((b) => b.addEventListener("click", () => { state.libCategory = b.dataset.libCat; renderNodeLibrary(); }));
@@ -1225,12 +1299,13 @@
 
   function showCanvasContextMenu(cx, cy) {
     const m = $("contextMenu");
-    m.innerHTML = `<button class="ctx-item" data-cm="add">+ Add Node</button><button class="ctx-item" data-cm="ai">&#10024; AI Build</button><button class="ctx-item" data-cm="exec">&#9654; Execute Workflow</button><div class="ctx-sep"></div><button class="ctx-item" data-cm="tidy">Tidy Layout</button><button class="ctx-item" data-cm="fit">Fit to View</button>`;
-    m.classList.remove("hidden"); m.style.left = `${Math.min(cx, innerWidth - 200)}px`; m.style.top = `${Math.min(cy, innerHeight - 200)}px`;
+    m.innerHTML = `<button class="ctx-item" data-cm="add"><span class="material-symbols-outlined">add_circle</span>Add Node</button><button class="ctx-item" data-cm="note"><span class="material-symbols-outlined">sticky_note_2</span>Add Sticky Note</button><button class="ctx-item" data-cm="ai"><span class="material-symbols-outlined">auto_awesome</span>AI Build</button><button class="ctx-item" data-cm="exec"><span class="material-symbols-outlined">play_arrow</span>Execute Workflow</button><div class="ctx-sep"></div><button class="ctx-item" data-cm="tidy"><span class="material-symbols-outlined">auto_fix_high</span>Tidy Layout</button><button class="ctx-item" data-cm="fit"><span class="material-symbols-outlined">fit_screen</span>Fit to View</button>`;
+    m.classList.remove("hidden"); m.style.left = `${Math.min(cx, innerWidth - 200)}px`; m.style.top = `${Math.min(cy, innerHeight - 230)}px`;
     m.querySelectorAll("[data-cm]").forEach((b) => b.addEventListener("click", () => {
       hideContextMenu();
       const a = b.dataset.cm;
       if (a === "add") { state.editor.pendingConnect = null; openNodeLibraryDrawer(); }
+      else if (a === "note") { addStickyNote(); }
       else if (a === "ai") openAiDrawer();
       else if (a === "exec") executeEditorWorkflow();
       else if (a === "tidy") tidyLayout();
@@ -1238,11 +1313,19 @@
     }));
   }
 
+  function addStickyNote() {
+    const x = Math.round(140 - state.editor.panX / state.editor.zoom + Math.random() * 60);
+    const y = Math.round(60 - state.editor.panY / state.editor.zoom + Math.random() * 40);
+    state.editor.stickyNotes.push({ id: genId("note"), x, y, text: "Workflow note..." });
+    markEditorDirty();
+    renderStickyNotes();
+  }
+
   function showNodeContextMenu(cx, cy, nodeId) {
     const n = state.editor.nodes.find((x) => x.id === nodeId); if (!n) return;
     const m = $("contextMenu");
-    m.innerHTML = `<button class="ctx-item" data-ncm="open">Open Editor</button><button class="ctx-item" data-ncm="dup">Duplicate</button><button class="ctx-item" data-ncm="toggle">${n.disabled ? "Enable" : "Disable"}</button><button class="ctx-item" data-ncm="disc">Disconnect Wires</button><div class="ctx-sep"></div><button class="ctx-item danger" data-ncm="del">Delete</button>`;
-    m.classList.remove("hidden"); m.style.left = `${Math.min(cx, innerWidth - 200)}px`; m.style.top = `${Math.min(cy, innerHeight - 200)}px`;
+    m.innerHTML = `<button class="ctx-item" data-ncm="open"><span class="material-symbols-outlined">edit</span>Open Editor</button><button class="ctx-item" data-ncm="dup"><span class="material-symbols-outlined">content_copy</span>Duplicate</button><button class="ctx-item" data-ncm="toggle"><span class="material-symbols-outlined">${n.disabled ? "play_arrow" : "pause"}</span>${n.disabled ? "Enable" : "Disable"}</button><button class="ctx-item" data-ncm="disc"><span class="material-symbols-outlined">link_off</span>Disconnect Wires</button><div class="ctx-sep"></div><button class="ctx-item danger" data-ncm="del"><span class="material-symbols-outlined">delete</span>Delete</button>`;
+    m.classList.remove("hidden"); m.style.left = `${Math.min(cx, innerWidth - 200)}px`; m.style.top = `${Math.min(cy, innerHeight - 220)}px`;
     m.querySelectorAll("[data-ncm]").forEach((b) => b.addEventListener("click", () => {
       hideContextMenu();
       const a = b.dataset.ncm;
@@ -1259,10 +1342,10 @@
     const ed = state.editor, name = ($("editorNameInput").value || "").trim();
     if (!name) { toast("Workflow name cannot be empty", true); return null; }
     ed.name = name; ed.tags = ($("editorTagsInput").value || "").split(",").map((s) => s.trim()).filter(Boolean); ed.active = $("editorActiveToggle").checked;
-    const payload = { name: ed.name, description: ed.description, tags: ed.tags, active: ed.active, nodes: ed.nodes, connections: ed.connections, settings: ed.settings };
+    const payload = { name: ed.name, description: ed.description, tags: ed.tags, active: ed.active, nodes: ed.nodes, connections: ed.connections, sticky_notes: ed.stickyNotes || [], settings: ed.settings };
     try {
       const saved = ed.id ? await api(`/api/workflows/${ed.id}`, { method: "PUT", body: JSON.stringify(payload) }) : await api("/api/workflows", { method: "POST", body: JSON.stringify(payload) });
-      ed.id = saved.id; markEditorDirty(false); state.workflows = await api("/api/workflows"); renderEditorAll(); toast("Workflow saved"); return saved;
+      ed.id = saved.id; ed.version = saved.version || ed.version; markEditorDirty(false); state.workflows = await api("/api/workflows"); renderEditorAll(); toast("Workflow saved"); return saved;
     } catch (err) { $("editorActiveToggle").checked = !ed.active; ed.active = !ed.active; toast(err.message, true); return null; }
   }
 
@@ -1365,11 +1448,13 @@
       html += `<div class="form-group"><label class="form-label">AI Credential</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Provider</label><select id="${pfx}AiProv" class="input-ctrl full">${["openai", "anthropic", "gemini", "ollama"].map((p) => `<option value="${p}" ${(cfg.provider || "openai") === p ? "selected" : ""}>${p}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Model</label><input id="${pfx}AiModel" class="input-ctrl full" type="text" value="${esc(cfg.model || "gpt-4o-mini")}" /></div><div class="form-group"><label class="form-label">System Prompt</label><textarea id="${pfx}AiSys" class="code-textarea">${esc(cfg.system_prompt || "")}</textarea></div><div class="form-group"><label class="form-label">User Prompt</label><textarea id="${pfx}AiPrompt" class="code-textarea">${esc(cfg.prompt || "{{message}}")}</textarea></div>${node.type === "ai_agent" ? `<div class="form-group"><label class="form-label">Memory Session Key</label><input id="${pfx}AiSess" class="input-ctrl full" type="text" value="${esc(cfg.session_key || "")}" /></div><div class="form-group"><label class="form-label">Tools</label><div style="display:flex;flex-wrap:wrap;gap:8px;">${["calculator", "current_time", "http_fetch", "data_table_lookup", "data_table_insert"].map((t) => `<label style="font-size:12px;"><input type="checkbox" data-ai-tool="${t}" ${tools.includes(t) ? "checked" : ""} /> ${t}</label>`).join("")}</div></div>` : ""}`;
     } else if (node.type === "webhook_forward") html += `<div class="form-group"><label class="form-label">Credential</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Target URL</label><input id="${pfx}FwdUrl" class="input-ctrl full" type="text" value="${esc(cfg.url || "")}" /></div>`;
     else if (node.type === "log") html += `<div class="form-group"><label class="form-label">Log Message</label><input id="${pfx}LogMsg" class="input-ctrl full" type="text" value="${esc(cfg.message || "")}" /></div>`;
+    else html += `<div class="form-group"><label class="form-label">Credential (optional)</label><select id="${pfx}CredId" class="input-ctrl full">${credOptions}</select></div><div class="form-group"><label class="form-label">Node Configuration (JSON)</label><textarea id="${pfx}GenericCfg" class="code-textarea" style="min-height:175px;">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
 
     body.innerHTML = html;
     $(`${pfx}NodeName`).addEventListener("input", (e) => { node.name = e.target.value; onTitleChange(node.name || def.label); markEditorDirty(); renderEditorCanvas(); });
     if ($(`${pfx}CredId`)) $(`${pfx}CredId`).addEventListener("change", (e) => { node.credential_id = e.target.value || null; markEditorDirty(); });
     const bindJsonArea = (id, fn) => { const el = $(id); if (el) el.addEventListener("change", () => { try { fn(JSON.parse(el.value || "{}")); markEditorDirty(); renderEditorCanvas(); } catch (err) { toast("Invalid JSON: " + err.message, true); } }); };
+    if ($(`${pfx}GenericCfg`)) bindJsonArea(`${pfx}GenericCfg`, (p) => { node.config = p; });
     if (node.type === "schedule_trigger") $(`${pfx}SchedSec`).addEventListener("input", (e) => { node.config.interval_seconds = Math.max(15, Number(e.target.value) || 60); markEditorDirty(); renderEditorCanvas(); });
     else if (node.type === "event_trigger" || node.type === "emit_event") $(`${pfx}EvtName`).addEventListener("input", (e) => { node.config.event_name = e.target.value; markEditorDirty(); renderEditorCanvas(); });
     else if (node.type === "http_request") { $(`${pfx}HttpMethod`).addEventListener("change", (e) => { node.config.method = e.target.value; markEditorDirty(); renderEditorCanvas(); }); $(`${pfx}HttpUrl`).addEventListener("input", (e) => { node.config.url = e.target.value; markEditorDirty(); renderEditorCanvas(); }); bindJsonArea(`${pfx}HttpHeaders`, (p) => { node.config.headers = p; }); $(`${pfx}HttpBody`).addEventListener("change", (e) => { const r = e.target.value.trim(); if (!r) node.config.body = null; else { try { node.config.body = JSON.parse(r); } catch { node.config.body = e.target.value; } } markEditorDirty(); }); }
@@ -1453,9 +1538,120 @@
   async function loadCredentialsView() {
     state.credentials = await api("/api/credentials");
     $("credentialsTableWrap").innerHTML = state.credentials.length
-      ? `<table class="data-table"><thead><tr><th>Name</th><th>Type</th><th>Encryption</th><th>Masked Fields</th><th>Actions</th></tr></thead><tbody>${state.credentials.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td><span class="badge badge-muted">${esc(c.cred_type)}</span></td><td><span class="badge ${c.is_zk ? "badge-ok" : "badge-pro"}">${c.is_zk ? "ZK E2E" : "AES-256-GCM"}</span></td><td class="muted-sm"><code>${esc(JSON.stringify(c.fields_masked))}</code></td><td><button class="btn btn-sm btn-danger" data-del-cred="${esc(c.id)}" type="button">Delete</button></td></tr>`).join("")}</tbody></table>`
-      : `<div class="empty-state">No credentials yet.</div>`;
+      ? `<table class="data-table"><thead><tr><th>Name</th><th>Type</th><th>Encryption</th><th>Masked Fields</th><th>Actions</th></tr></thead><tbody>${state.credentials.map((c) => `<tr><td><strong>${esc(c.name)}</strong></td><td><span class="badge badge-muted">${esc(c.cred_type)}</span></td><td><span class="badge ${c.is_zk ? "badge-ok" : "badge-pro"}">${c.is_zk ? "ZK E2E" : "AES-256-GCM"}</span></td><td class="muted-sm"><code>${esc(JSON.stringify(c.fields_masked))}</code></td><td style="display:flex;gap:6px;"><button class="btn btn-sm" data-test-cred="${esc(c.id)}" type="button"><span class="material-symbols-outlined">bolt</span>Test</button><button class="btn btn-sm btn-danger" data-del-cred="${esc(c.id)}" type="button"><span class="material-symbols-outlined">delete</span></button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty-state"><span class="material-symbols-outlined empty-ico">key</span><div>No encrypted credentials configured yet.</div></div>`;
+    $("credentialsTableWrap").querySelectorAll("[data-test-cred]").forEach((b) => b.addEventListener("click", async () => {
+      try { const res = await api(`/api/credentials/${b.dataset.testCred}/test`, { method: "POST" }); toast(res.message || "Credential verified"); }
+      catch (err) { toast(err.message, true); }
+    }));
     $("credentialsTableWrap").querySelectorAll("[data-del-cred]").forEach((b) => b.addEventListener("click", async () => { if (!confirm("Delete credential?")) return; try { await api(`/api/credentials/${b.dataset.delCred}`, { method: "DELETE" }); toast("Deleted"); await loadCredentialsView(); } catch (err) { toast(err.message, true); } }));
+  }
+
+  async function loadIntegrationsView() {
+    if (!state.integrations.length) state.integrations = await api("/api/integrations");
+    const cats = ["All", ...new Set(state.integrations.map((i) => i.category))];
+    const catSel = $("integCatSelect");
+    if (!catSel.options.length) catSel.innerHTML = cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    renderIntegrationsGrid();
+  }
+
+  function renderIntegrationsGrid() {
+    const q = ($("integSearchInput").value || "").trim().toLowerCase();
+    const cat = $("integCatSelect").value || "All";
+    const items = state.integrations.filter((i) => (cat === "All" || i.category === cat) && (!q || i.name.toLowerCase().includes(q) || i.category.toLowerCase().includes(q) || (i.operations || []).some((o) => o.label.toLowerCase().includes(q))));
+    $("integrationsGrid").innerHTML = items.length
+      ? items.map((it) => `
+        <article class="integ-card">
+          <div>
+            <div class="integ-card-head">
+              <div class="integ-title-row">
+                <div class="integ-icon-box"><span class="material-symbols-outlined">${esc(it.icon || "extension")}</span></div>
+                <div>
+                  <strong>${esc(it.name)}</strong>
+                  <div class="muted-sm" style="font-size:11.5px;">${esc(it.category)}</div>
+                </div>
+              </div>
+              <span class="badge ${it.compatibility_status === "configurable_rest" ? "badge-ok" : "badge-warn"}">${it.compatibility_status === "configurable_rest" ? "REST" : "OAuth2"}</span>
+            </div>
+            <div class="integ-ops" style="margin-top:12px;">
+              ${(it.operations || []).slice(0, 4).map((op) => `<span class="op-chip" title="${esc(op.description)}">${esc(op.method)} ${esc(op.label)}</span>`).join("")}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
+            <span class="muted-sm" style="font-size:11px;">${esc((it.auth_methods || []).join(" · "))}</span>
+            <button class="btn btn-sm btn-primary" data-use-integ="${esc(it.id)}" type="button"><span class="material-symbols-outlined">add</span><span>Use in Studio</span></button>
+          </div>
+        </article>
+      `).join("")
+      : `<div class="empty-state"><span class="material-symbols-outlined empty-ico">extension_off</span><div>No matching integrations found.</div></div>`;
+
+    $("integrationsGrid").querySelectorAll("[data-use-integ]").forEach((b) => b.addEventListener("click", () => {
+      const it = state.integrations.find((x) => x.id === b.dataset.useInteg);
+      if (!it) return;
+      startNewWorkflowInEditor();
+      state.editor.name = `${it.name} Automation`;
+      const firstOp = (it.operations || [])[0];
+      state.editor.nodes.push({
+        id: genId("node"),
+        type: "integration_action",
+        name: `${it.name}: ${firstOp?.label || "Action"}`,
+        x: 720, y: 180, disabled: false, notes: "",
+        config: { integration_id: it.id, operation_id: firstOp?.id || "action", params: {}, body: {} },
+      });
+      state.editor.connections.push({ id: genId("edge"), from: state.editor.nodes[1].id, from_port: "main", to: state.editor.nodes[2].id });
+      renderEditorAll();
+      fitView();
+      toast(`Added ${it.name} node in Studio`);
+    }));
+  }
+
+  async function loadApprovalsView() {
+    state.approvals = await api("/api/approvals");
+    updateApprovalsBadge();
+    const list = state.approvals || [];
+    $("approvalsWrap").innerHTML = list.length
+      ? `<table class="data-table"><thead><tr><th>Title</th><th>Message</th><th>Status</th><th>Decided By</th><th>Created</th><th>Action</th></tr></thead><tbody>${list.map((a) => `
+        <tr>
+          <td><strong>${esc(a.title)}</strong></td>
+          <td class="muted-sm">${esc(a.message)}</td>
+          <td><span class="badge ${a.status === "approved" ? "badge-ok" : a.status === "rejected" ? "badge-error" : "badge-warn"}">${esc(a.status)}</span></td>
+          <td class="muted-sm">${esc(a.decided_by || "—")}</td>
+          <td class="muted-sm">${esc(a.created_at)}</td>
+          <td style="display:flex;gap:6px;">
+            ${a.status === "pending"
+              ? `<button class="btn btn-sm btn-primary" data-aprv-ok="${esc(a.execution_id)}" type="button"><span class="material-symbols-outlined">check</span>Approve</button><button class="btn btn-sm btn-danger" data-aprv-no="${esc(a.execution_id)}" type="button"><span class="material-symbols-outlined">close</span>Reject</button>`
+              : `<span class="muted-sm">Finalized</span>`}
+          </td>
+        </tr>`).join("")}</tbody></table>`
+      : `<div class="empty-state"><span class="material-symbols-outlined empty-ico">verified_user</span><div>No pending or historical human approval checkpoints.</div></div>`;
+
+    $("approvalsWrap").querySelectorAll("[data-aprv-ok]").forEach((b) => b.addEventListener("click", async () => {
+      try { await api(`/api/executions/${b.dataset.aprvOk}/approve`, { method: "POST", body: JSON.stringify({ approved: true }) }); toast("Approved & resumed workflow"); await loadApprovalsView(); }
+      catch (err) { toast(err.message, true); }
+    }));
+    $("approvalsWrap").querySelectorAll("[data-aprv-no]").forEach((b) => b.addEventListener("click", async () => {
+      try { await api(`/api/executions/${b.dataset.aprvNo}/approve`, { method: "POST", body: JSON.stringify({ approved: false }) }); toast("Rejected execution"); await loadApprovalsView(); }
+      catch (err) { toast(err.message, true); }
+    }));
+  }
+
+  async function openVersionsDialog() {
+    if (!state.editor.id) return toast("Save the workflow first to view version snapshots", true);
+    try {
+      const vers = await api(`/api/workflows/${state.editor.id}/versions`);
+      openDialog(`Version History: ${state.editor.name}`, vers.length
+        ? `<table class="data-table"><thead><tr><th>Ver</th><th>Author</th><th>Saved</th><th>Action</th></tr></thead><tbody>${vers.map((v) => `<tr><td><span class="badge badge-pro">v${v.version}</span></td><td class="muted-sm">${esc(v.created_by_email)}</td><td class="muted-sm">${esc(v.created_at)}</td><td><button class="btn btn-sm btn-primary" data-rb-ver="${v.version}" type="button"><span class="material-symbols-outlined">restore</span>Rollback</button></td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty-state">No previous versions recorded yet.</div>`);
+      $("dialogBody").querySelectorAll("[data-rb-ver]").forEach((b) => b.addEventListener("click", async () => {
+        try {
+          const updated = await api(`/api/workflows/${state.editor.id}/versions/${b.dataset.rbVer}/rollback`, { method: "POST" });
+          state.workflows = await api("/api/workflows");
+          closeDialog();
+          await openWorkflowInEditor(updated.id);
+          toast(`Rolled back to snapshot v${b.dataset.rbVer}`);
+        } catch (err) { toast(err.message, true); }
+      }));
+    } catch (err) { toast(err.message, true); }
   }
 
   function openNewCredentialDialog() {
@@ -1521,7 +1717,33 @@
 
   async function loadTemplatesView() {
     state.templates = await api("/api/templates");
-    $("templatesGrid").innerHTML = state.templates.map((t) => `<div class="template-card glass"><div><span class="badge badge-muted">${esc(t.category)}</span><h3>${esc(t.name)}</h3><p>${esc(t.description)}</p></div><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><div>${(t.tags || []).map((tg) => `<span class="badge badge-muted">${esc(tg)}</span>`).join(" ")}</div><button class="btn btn-sm btn-primary" data-use-tpl="${esc(t.id)}" type="button">Use Template</button></div></div>`).join("");
+    const cats = ["All", ...new Set(state.templates.map((t) => t.category))];
+    const sel = $("tplCatSelect");
+    if (sel && !sel.options.length) sel.innerHTML = cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+    renderTemplatesGrid();
+  }
+
+  function renderTemplatesGrid() {
+    const q = ($("tplSearchInput")?.value || "").trim().toLowerCase();
+    const cat = $("tplCatSelect")?.value || "All";
+    const items = state.templates.filter((t) => (cat === "All" || t.category === cat) && (!q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q) || (t.tags || []).some((x) => x.toLowerCase().includes(q))));
+    $("templatesGrid").innerHTML = items.length
+      ? items.map((t) => `
+        <div class="template-card">
+          <div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;">
+              <span class="pill pill-violet">${esc(t.category)}</span>
+              <span class="badge ${t.is_premium ? "pill-amber" : "badge-muted"}">${esc(t.difficulty || "Starter")}${t.is_premium ? " · PRO" : ""}</span>
+            </div>
+            <h3>${esc(t.name)}</h3>
+            <p>${esc(t.description)}</p>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid var(--border);">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">${(t.required_integrations || t.tags || []).slice(0, 3).map((tg) => `<span class="badge badge-muted">${esc(tg)}</span>`).join("")}</div>
+            <button class="btn btn-sm btn-primary" data-use-tpl="${esc(t.id)}" type="button"><span class="material-symbols-outlined">content_copy</span>Use Template</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state"><span class="material-symbols-outlined empty-ico">apps</span><div>No matching workflow templates.</div></div>`;
     $("templatesGrid").querySelectorAll("[data-use-tpl]").forEach((b) => b.addEventListener("click", async () => { try { const created = await api(`/api/templates/${b.dataset.useTpl}/use`, { method: "POST" }); state.workflows = await api("/api/workflows"); toast("Template cloned"); await openWorkflowInEditor(created.id); } catch (err) { toast(err.message, true); } }));
   }
 
@@ -1593,6 +1815,44 @@
   $("cmdPaletteInput").addEventListener("input", (e) => renderCommandPalette(e.target.value));
 
   $("secRefreshBtn").addEventListener("click", loadSecurityView);
+  if ($("secExportDataBtn")) {
+    $("secExportDataBtn").addEventListener("click", async () => {
+      try {
+        const dump = await api("/api/security/export");
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(dump, null, 2)], { type: "application/json" }));
+        a.download = `rustflow-workspace-export-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        toast("Workspace export downloaded");
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+  if ($("integSearchInput")) $("integSearchInput").addEventListener("input", renderIntegrationsGrid);
+  if ($("integCatSelect")) $("integCatSelect").addEventListener("change", renderIntegrationsGrid);
+  if ($("tplSearchInput")) $("tplSearchInput").addEventListener("input", renderTemplatesGrid);
+  if ($("tplCatSelect")) $("tplCatSelect").addEventListener("change", renderTemplatesGrid);
+  if ($("submitTemplateBtn")) {
+    $("submitTemplateBtn").addEventListener("click", () => {
+      openDialog("Publish Community Template", `
+        <div class="form-group"><label class="form-label">Template Name</label><input id="ctName" class="input-ctrl full" placeholder="Slack Alert Pipeline" /></div>
+        <div class="form-group"><label class="form-label">Category</label><input id="ctCat" class="input-ctrl full" value="AI Agents" /></div>
+        <div class="form-group"><label class="form-label">Description</label><textarea id="ctDesc" class="code-textarea" placeholder="Describe what this workflow automates..."></textarea></div>
+        <div class="form-group"><label class="form-label">Source Workflow</label><select id="ctSrcWf" class="input-ctrl full">${state.workflows.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join("")}</select></div>
+        <button id="ctPublishBtn" class="btn btn-primary btn-block" type="button">Publish to Workspace Templates</button>
+      `);
+      $("ctPublishBtn").addEventListener("click", async () => {
+        const wf = state.workflows.find((w) => w.id === $("ctSrcWf")?.value);
+        if (!wf) return toast("Select a workflow to publish", true);
+        try {
+          await api("/api/templates", { method: "POST", body: JSON.stringify({ name: $("ctName").value, category: $("ctCat").value, description: $("ctDesc").value, difficulty: "Intermediate", required_integrations: [], tags: wf.tags || [], nodes: wf.nodes || [], connections: wf.connections || [] }) });
+          closeDialog(); toast("Template published"); await loadTemplatesView();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+  }
+  if ($("refreshApprovalsBtn")) $("refreshApprovalsBtn").addEventListener("click", loadApprovalsView);
+  if ($("addStickyNoteBtn")) $("addStickyNoteBtn").addEventListener("click", addStickyNote);
+  if ($("editorVersionsBtn")) $("editorVersionsBtn").addEventListener("click", openVersionsDialog);
   $("secAddVaultBtn").addEventListener("click", openEncryptVaultDialog);
   $("secShareKeysBtn").addEventListener("click", async () => {
     if (!state.unlockedWdek) return toast("Unlock your device keypair first", true);

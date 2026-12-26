@@ -352,8 +352,15 @@
         <button class="nav-item" data-view="workflows" type="button">
           <span class="material-symbols-outlined nav-ico">account_tree</span><span>Workflows</span>
         </button>
+        <button class="nav-item" data-view="integrations" type="button">
+          <span class="material-symbols-outlined nav-ico">extension</span><span>Integrations</span>
+        </button>
         <button class="nav-item" data-view="executions" type="button">
           <span class="material-symbols-outlined nav-ico">history</span><span>Executions</span>
+        </button>
+        <button class="nav-item" data-view="approvals" type="button">
+          <span class="material-symbols-outlined nav-ico">verified_user</span>
+          <span class="nav-label-row"><span>Approvals</span><span id="navApprovalsBadge" class="nav-count-pill hidden">0</span></span>
         </button>
         <button class="nav-item" data-view="credentials" type="button">
           <span class="material-symbols-outlined nav-ico">key</span><span>Credentials</span>
@@ -531,7 +538,10 @@
         <!-- Workflows List -->
         <section id="view-workflows" class="page-view">
           <header class="page-header">
-            <div><h1>Workflows</h1><p class="subtitle">Manage, activate, import, and edit automation pipelines</p></div>
+            <div class="page-header-left">
+              <div class="page-icon-box violet"><span class="material-symbols-outlined">account_tree</span></div>
+              <div><h1>Workflows</h1><p class="subtitle">Manage, activate, import, and edit automation pipelines</p></div>
+            </div>
             <div class="header-actions">
               <input id="wfSearchInput" class="input-ctrl" type="search" placeholder="Search workflows or tags..." />
               <select id="wfFilterStatus" class="input-ctrl">
@@ -539,11 +549,26 @@
                 <option value="active">Active Only</option>
                 <option value="inactive">Inactive Only</option>
               </select>
-              <button id="importWorkflowBtn" class="btn" type="button">Import JSON</button>
-              <button id="listNewWorkflowBtn" class="btn btn-primary" type="button">+ New Workflow</button>
+              <button id="importWorkflowBtn" class="btn" type="button"><span class="material-symbols-outlined">upload</span><span>Import JSON</span></button>
+              <button id="listNewWorkflowBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">add</span><span>New Workflow</span></button>
             </div>
           </header>
           <div id="workflowsTableWrap" class="panel-card"></div>
+        </section>
+
+        <!-- Integrations Marketplace -->
+        <section id="view-integrations" class="page-view">
+          <header class="page-header">
+            <div class="page-header-left">
+              <div class="page-icon-box cyan"><span class="material-symbols-outlined">extension</span></div>
+              <div><h1>App Integrations Marketplace</h1><p class="subtitle">Browse categorized connectors, auth schemas, REST endpoints &amp; compatibility status</p></div>
+            </div>
+            <div class="header-actions">
+              <input id="integSearchInput" class="input-ctrl" type="search" placeholder="Search apps or operations..." />
+              <select id="integCatSelect" class="input-ctrl"></select>
+            </div>
+          </header>
+          <div id="integrationsGrid" class="integ-grid"></div>
         </section>
 
         <!-- =================================================================
@@ -558,6 +583,7 @@
               <span id="editorLiveStatusDot" class="live-status-dot"></span>
               <input id="editorNameInput" class="input-ctrl editor-name-input" type="text" placeholder="Workflow Name" />
               <input id="editorTagsInput" class="input-ctrl editor-tags-input" type="text" placeholder="tags..." />
+              <span id="editorVersionPill" class="badge badge-muted">v1</span>
               <span id="editorDirtyBadge" class="badge badge-warn hidden">Unsaved</span>
             </div>
 
@@ -570,8 +596,9 @@
               <span id="zoomReadout" class="zoom-readout tabular-nums">100%</span>
               <button id="zoomInBtn" class="toolbar-ico-btn" type="button" title="Zoom In"><span class="material-symbols-outlined">add</span></button>
               <span class="toolbar-sep" aria-hidden="true"></span>
-              <button id="fitViewBtn" class="toolbar-txt-btn" type="button" title="Fit to Screen">Fit</button>
-              <button id="tidyLayoutBtn" class="toolbar-txt-btn" type="button" title="Auto Layout">Tidy</button>
+              <button id="fitViewBtn" class="toolbar-txt-btn" type="button" title="Fit to Screen"><span class="material-symbols-outlined">fit_screen</span></button>
+              <button id="tidyLayoutBtn" class="toolbar-txt-btn" type="button" title="Auto Layout"><span class="material-symbols-outlined">auto_fix_high</span></button>
+              <button id="addStickyNoteBtn" class="toolbar-txt-btn" type="button" title="Add Sticky Note"><span class="material-symbols-outlined text-amber">sticky_note_2</span></button>
             </div>
 
             <!-- Right Action Controls -->
@@ -580,8 +607,18 @@
                 <span class="material-symbols-outlined">auto_awesome</span>
                 <span>AI</span>
               </button>
-              <button id="copyWebhookBtn" class="btn btn-sm" type="button" title="Copy Webhook URL">Webhook</button>
-              <button id="exportWorkflowBtn" class="btn btn-sm" type="button" title="Export JSON">Export</button>
+              <button id="editorVersionsBtn" class="btn btn-sm" type="button" title="Version History & Rollback">
+                <span class="material-symbols-outlined">history</span>
+                <span>Versions</span>
+              </button>
+              <button id="copyWebhookBtn" class="btn btn-sm" type="button" title="Copy Webhook URL">
+                <span class="material-symbols-outlined">link</span>
+                <span>Webhook</span>
+              </button>
+              <button id="exportWorkflowBtn" class="btn btn-sm" type="button" title="Export JSON">
+                <span class="material-symbols-outlined">download</span>
+                <span>Export</span>
+              </button>
               <button id="editorSaveBtn" class="btn btn-sm" type="button">
                 <span class="material-symbols-outlined">save</span>
                 <span>Save</span>
@@ -595,7 +632,10 @@
                 <span class="material-symbols-outlined switch-bolt">bolt</span>
                 <span id="editorActiveLabel" class="switch-label">Inactive</span>
               </label>
-              <button id="openNodeLibraryBtn" class="btn btn-sm" type="button" title="Toggle Node Library">+ Node</button>
+              <button id="openNodeLibraryBtn" class="btn btn-sm" type="button" title="Toggle Node Library">
+                <span class="material-symbols-outlined">add_circle</span>
+                <span>Nodes</span>
+              </button>
             </div>
           </header>
 
@@ -620,6 +660,7 @@
               <div id="canvasViewport" class="canvas-viewport canvas-dotted">
                 <div id="canvasStage" class="canvas-stage">
                   <svg id="wiresSvg" class="wires-svg"></svg>
+                  <div id="stickyNotesLayer"></div>
                   <div id="nodesLayer"></div>
                 </div>
 
@@ -739,28 +780,49 @@
         <!-- Global Executions -->
         <section id="view-executions" class="page-view">
           <header class="page-header">
-            <div><h1>Executions</h1><p class="subtitle">Inspect run logs, debug payloads, and retry failed runs</p></div>
+            <div class="page-header-left">
+              <div class="page-icon-box cyan"><span class="material-symbols-outlined">history</span></div>
+              <div><h1>Executions</h1><p class="subtitle">Inspect run logs, debug payloads, and retry failed runs</p></div>
+            </div>
             <div class="header-actions">
               <select id="execStatusFilter" class="input-ctrl">
                 <option value="all">All Statuses</option>
                 <option value="success">Success</option>
                 <option value="error">Error</option>
+                <option value="waiting_approval">Waiting Approval</option>
                 <option value="running">Running</option>
               </select>
-              <button id="refreshExecutionsBtn" class="btn" type="button">Refresh</button>
+              <button id="refreshExecutionsBtn" class="btn" type="button"><span class="material-symbols-outlined">refresh</span><span>Refresh</span></button>
             </div>
           </header>
           <div class="exec-split">
             <div id="globalExecTableWrap" class="panel-card"></div>
-            <div id="globalExecDetail" class="panel-card"><div class="empty-state">Select an execution to inspect details.</div></div>
+            <div id="globalExecDetail" class="panel-card"><div class="empty-state"><span class="material-symbols-outlined empty-ico">query_stats</span><div>Select an execution to inspect payload details.</div></div></div>
           </div>
+        </section>
+
+        <!-- Human Approvals Queue -->
+        <section id="view-approvals" class="page-view">
+          <header class="page-header">
+            <div class="page-header-left">
+              <div class="page-icon-box amber"><span class="material-symbols-outlined">verified_user</span></div>
+              <div><h1>Human Approval Gates</h1><p class="subtitle">Review and approve or reject paused workflow checkpoints before sensitive actions execute</p></div>
+            </div>
+            <div class="header-actions">
+              <button id="refreshApprovalsBtn" class="btn" type="button"><span class="material-symbols-outlined">refresh</span><span>Refresh</span></button>
+            </div>
+          </header>
+          <div id="approvalsWrap" class="panel-card"></div>
         </section>
 
         <!-- Credentials -->
         <section id="view-credentials" class="page-view">
           <header class="page-header">
-            <div><h1>Credentials</h1><p class="subtitle">AES-256-GCM server credentials &amp; Zero-Knowledge client-encrypted secrets</p></div>
-            <div class="header-actions"><button id="newCredentialBtn" class="btn btn-primary" type="button">+ Add Credential</button></div>
+            <div class="page-header-left">
+              <div class="page-icon-box violet"><span class="material-symbols-outlined">key</span></div>
+              <div><h1>Credentials</h1><p class="subtitle">AES-256-GCM server credentials &amp; Zero-Knowledge client-encrypted secrets</p></div>
+            </div>
+            <div class="header-actions"><button id="newCredentialBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">add</span><span>Add Credential</span></button></div>
           </header>
           <div id="credentialsTableWrap" class="panel-card"></div>
         </section>
@@ -768,8 +830,11 @@
         <!-- Variables -->
         <section id="view-variables" class="page-view">
           <header class="page-header">
-            <div><h1>Variables</h1><p class="subtitle">Workspace constants accessible via <code>{{$vars.KEY}}</code></p></div>
-            <div class="header-actions"><button id="newVariableBtn" class="btn btn-primary" type="button">+ Add Variable</button></div>
+            <div class="page-header-left">
+              <div class="page-icon-box cyan"><span class="material-symbols-outlined">code_blocks</span></div>
+              <div><h1>Variables</h1><p class="subtitle">Workspace constants accessible via <code>{{$vars.KEY}}</code></p></div>
+            </div>
+            <div class="header-actions"><button id="newVariableBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">add</span><span>Add Variable</span></button></div>
           </header>
           <div id="variablesTableWrap" class="panel-card"></div>
         </section>
@@ -777,28 +842,45 @@
         <!-- Data Tables -->
         <section id="view-tables" class="page-view">
           <header class="page-header">
-            <div><h1>Data Tables</h1><p class="subtitle">Structured workspace Postgres tables</p></div>
-            <div class="header-actions"><button id="newTableBtn" class="btn btn-primary" type="button">+ Create Table</button></div>
+            <div class="page-header-left">
+              <div class="page-icon-box emerald"><span class="material-symbols-outlined">table_chart</span></div>
+              <div><h1>Data Tables</h1><p class="subtitle">Structured workspace Postgres tables</p></div>
+            </div>
+            <div class="header-actions"><button id="newTableBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">add</span><span>Create Table</span></button></div>
           </header>
           <div class="exec-split">
             <div id="tablesListWrap" class="panel-card"></div>
-            <div id="tableRowsWrap" class="panel-card"><div class="empty-state">Select a Data Table.</div></div>
+            <div id="tableRowsWrap" class="panel-card"><div class="empty-state"><span class="material-symbols-outlined empty-ico">table_rows</span><div>Select a Data Table.</div></div></div>
           </div>
         </section>
 
         <!-- Templates -->
         <section id="view-templates" class="page-view">
-          <header class="page-header"><div><h1>Templates</h1><p class="subtitle">Clone functional pre-built workflows into your workspace</p></div></header>
+          <header class="page-header">
+            <div class="page-header-left">
+              <div class="page-icon-box amber"><span class="material-symbols-outlined">apps</span></div>
+              <div><h1>Workflow Templates</h1><p class="subtitle">Clone tested, executable automation blueprints across 25 categories</p></div>
+            </div>
+            <div class="header-actions">
+              <input id="tplSearchInput" class="input-ctrl" type="search" placeholder="Search templates..." />
+              <select id="tplCatSelect" class="input-ctrl"></select>
+              <button id="submitTemplateBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">post_add</span><span>Publish Template</span></button>
+            </div>
+          </header>
           <div id="templatesGrid" class="templates-grid"></div>
         </section>
 
         <!-- Security & Zero-Knowledge Dashboard -->
         <section id="view-security" class="page-view">
           <header class="page-header">
-            <div><h1>Security &amp; Zero-Knowledge Privacy</h1><p class="subtitle">Device-controlled encryption keys, zero-knowledge vault, sessions &amp; audit logs</p></div>
+            <div class="page-header-left">
+              <div class="page-icon-box emerald"><span class="material-symbols-outlined">shield_lock</span></div>
+              <div><h1>Security &amp; Zero-Knowledge Privacy</h1><p class="subtitle">Device-controlled encryption keys, zero-knowledge vault, sessions &amp; audit logs</p></div>
+            </div>
             <div class="header-actions">
-              <button id="secRefreshBtn" class="btn" type="button">Refresh</button>
-              <button id="secRevokeOthersBtn" class="btn btn-danger" type="button">Revoke Other Sessions</button>
+              <button id="secExportDataBtn" class="btn" type="button"><span class="material-symbols-outlined">download</span><span>Export Data</span></button>
+              <button id="secRefreshBtn" class="btn" type="button"><span class="material-symbols-outlined">refresh</span><span>Refresh</span></button>
+              <button id="secRevokeOthersBtn" class="btn btn-danger" type="button"><span class="material-symbols-outlined">gpp_maybe</span><span>Revoke Other Sessions</span></button>
             </div>
           </header>
 
@@ -842,7 +924,10 @@
         <!-- Plan, Usage & Billing -->
         <section id="view-billing" class="page-view">
           <header class="page-header">
-            <div><h1>Plan, Usage &amp; Billing</h1><p class="subtitle">Track monthly quotas, manage subscription, and download invoices</p></div>
+            <div class="page-header-left">
+              <div class="page-icon-box violet"><span class="material-symbols-outlined">payments</span></div>
+              <div><h1>Plan, Usage &amp; Billing</h1><p class="subtitle">Track monthly quotas, manage subscription, and download invoices</p></div>
+            </div>
             <div class="header-actions">
               <div class="billing-toggle">
                 <button class="btoggle active" data-ws-cycle="monthly" type="button">Monthly</button>
@@ -863,8 +948,11 @@
         <!-- Team & Settings -->
         <section id="view-settings" class="page-view">
           <header class="page-header">
-            <div><h1>Team, Permissions &amp; Settings</h1><p class="subtitle">Manage workspace settings and team collaboration</p></div>
-            <div class="header-actions"><button id="newUserBtn" class="btn btn-primary" type="button">+ Invite Team Member</button></div>
+            <div class="page-header-left">
+              <div class="page-icon-box cyan"><span class="material-symbols-outlined">settings</span></div>
+              <div><h1>Team, Permissions &amp; Settings</h1><p class="subtitle">Manage workspace settings and team collaboration</p></div>
+            </div>
+            <div class="header-actions"><button id="newUserBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">person_add</span><span>Invite Member</span></button></div>
           </header>
           <div class="split-cards">
             <div class="panel-card">
@@ -893,10 +981,13 @@
         <!-- Platform Owner Admin Console -->
         <section id="view-admin" class="page-view">
           <header class="page-header">
-            <div><h1>Platform Admin Console</h1><p class="subtitle">Monitor platform revenue, usage, accounts, and dynamic pricing plans</p></div>
+            <div class="page-header-left">
+              <div class="page-icon-box rose"><span class="material-symbols-outlined">admin_panel_settings</span></div>
+              <div><h1>Platform Admin Console</h1><p class="subtitle">Monitor platform revenue, usage, accounts, and dynamic pricing plans</p></div>
+            </div>
             <div class="header-actions">
-              <button id="adminNewPlanBtn" class="btn btn-primary" type="button">+ Create / Edit Plan</button>
-              <button id="adminRefreshBtn" class="btn" type="button">Refresh</button>
+              <button id="adminNewPlanBtn" class="btn btn-primary" type="button"><span class="material-symbols-outlined">add</span><span>Create / Edit Plan</span></button>
+              <button id="adminRefreshBtn" class="btn" type="button"><span class="material-symbols-outlined">refresh</span><span>Refresh</span></button>
             </div>
           </header>
           <div id="adminKpiGrid" class="kpi-grid"></div>
