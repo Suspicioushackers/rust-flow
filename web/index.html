@@ -609,15 +609,15 @@
               </button>
               <button id="editorVersionsBtn" class="btn btn-sm" type="button" title="Version History & Rollback">
                 <span class="material-symbols-outlined">history</span>
-                <span>Versions</span>
+                <span class="topbar-lbl">Versions</span>
               </button>
               <button id="copyWebhookBtn" class="btn btn-sm" type="button" title="Copy Webhook URL">
                 <span class="material-symbols-outlined">link</span>
-                <span>Webhook</span>
+                <span class="topbar-lbl">Webhook</span>
               </button>
               <button id="exportWorkflowBtn" class="btn btn-sm" type="button" title="Export JSON">
                 <span class="material-symbols-outlined">download</span>
-                <span>Export</span>
+                <span class="topbar-lbl">Export</span>
               </button>
               <button id="editorSaveBtn" class="btn btn-sm" type="button">
                 <span class="material-symbols-outlined">save</span>
@@ -625,7 +625,7 @@
               </button>
               <button id="editorRunBtn" class="btn btn-sm btn-cyan-soft" type="button">
                 <span class="material-symbols-outlined">play_arrow</span>
-                <span>Test Workflow</span>
+                <span>Test</span>
               </button>
               <label class="active-switch-pill" title="Toggle Active / Production Mode">
                 <input id="editorActiveToggle" type="checkbox" />
@@ -634,7 +634,7 @@
               </label>
               <button id="openNodeLibraryBtn" class="btn btn-sm" type="button" title="Toggle Node Library">
                 <span class="material-symbols-outlined">add_circle</span>
-                <span>Nodes</span>
+                <span class="topbar-lbl">Nodes</span>
               </button>
             </div>
           </header>
@@ -645,7 +645,7 @@
               <div class="rail-head">
                 <h2>Node Library</h2>
                 <span id="nodeLibCount" class="mono-tag">18 nodes</span>
-                <button id="closeNodeLibraryBtn" class="icon-btn mobile-only" type="button">&times;</button>
+                <button id="closeNodeLibraryBtn" class="icon-btn mobile-only" type="button" title="Close"><span class="material-symbols-outlined">close</span></button>
               </div>
               <div class="rail-search-wrap">
                 <span class="material-symbols-outlined search-ico">search</span>
@@ -693,7 +693,7 @@
                 <aside id="aiAssistDrawer" class="ai-float-drawer hidden">
                   <div class="drawer-top">
                     <strong class="text-cyan"><span class="material-symbols-outlined">auto_awesome</span> AI Workflow Copilot</strong>
-                    <button id="closeAiDrawerBtn" class="icon-btn" type="button">&times;</button>
+                    <button id="closeAiDrawerBtn" class="icon-btn" type="button" title="Close"><span class="material-symbols-outlined">close</span></button>
                   </div>
                   <div class="ai-drawer-body">
                     <div class="form-group" style="margin:0;">
@@ -1028,7 +1028,7 @@
           <span id="modalTypeTag" class="badge badge-muted"></span>
         </div>
         <div class="modal-head-right">
-          <button id="modalExecuteBtn" class="btn btn-sm btn-primary" type="button">&#9654; Execute Workflow</button>
+          <button id="modalExecuteBtn" class="btn btn-sm btn-primary" type="button"><span class="material-symbols-outlined">play_arrow</span><span>Execute Workflow</span></button>
           <button id="modalCloseBtn" class="btn btn-sm" type="button">Done</button>
         </div>
       </div>
@@ -1058,7 +1058,7 @@
   <!-- Generic Dialog Modal -->
   <div id="dialogBackdrop" class="modal-backdrop">
     <div class="dialog-box">
-      <div class="modal-head"><strong id="dialogTitle">Dialog</strong><button id="dialogCloseBtn" class="icon-btn" type="button">&times;</button></div>
+      <div class="modal-head"><strong id="dialogTitle">Dialog</strong><button id="dialogCloseBtn" class="icon-btn" type="button" title="Close"><span class="material-symbols-outlined">close</span></button></div>
       <div id="dialogBody" class="dialog-body"></div>
     </div>
   </div>
@@ -1076,7 +1076,7 @@
           </span>
           <span class="brand-wordmark sm">RustFlow</span>
         </div>
-        <button id="authCloseBtn" class="icon-btn" type="button">&times;</button>
+        <button id="authCloseBtn" class="icon-btn" type="button" title="Close"><span class="material-symbols-outlined">close</span></button>
       </div>
       <h2 id="authTitle">Sign in to RustFlow</h2>
       <p class="subtitle" style="margin-bottom:14px;">Every free signup gets an isolated personal workspace.</p>

@@ -169,17 +169,19 @@
 
   function renderPlanFeaturesList(p) {
     const f = p.features || {};
+    const okIco = `<span class="material-symbols-outlined text-ok" style="font-size:15px;">check_circle</span>`;
+    const noIco = `<span class="material-symbols-outlined" style="font-size:15px;opacity:0.55;">cancel</span>`;
     return `
       <ul class="plan-features">
-        <li>&#10003; <strong>${p.max_active_workflows}</strong> Active Workflows</li>
-        <li>&#10003; <strong>${Number(p.max_monthly_executions).toLocaleString()}</strong> Monthly Executions</li>
-        <li>&#10003; <strong>${p.retention_days} days</strong> Execution Retention</li>
-        <li>&#10003; <strong>${p.max_team_members}</strong> Team Member(s)</li>
-        <li>&#10003; Zero-Knowledge Keypair &amp; Vault</li>
-        <li class="${f.schedules ? "" : "locked"}">${f.schedules ? "&#10003;" : "&#10005;"} Schedules &amp; Event Triggers</li>
-        <li class="${f.advanced_nodes ? "" : "locked"}">${f.advanced_nodes ? "&#10003;" : "&#10005;"} Loops, Switch &amp; Data Tables</li>
-        <li class="${f.ai_nodes ? "" : "locked"}">${f.ai_nodes ? "&#10003;" : "&#10005;"} AI Agents, Tools &amp; Memory</li>
-        <li class="${f.team_collab ? "" : "locked"}">${f.team_collab ? "&#10003;" : "&#10005;"} Team Collaboration &amp; RBAC</li>
+        <li style="display:flex;align-items:center;gap:7px;">${okIco}<span><strong>${p.max_active_workflows}</strong> Active Workflows</span></li>
+        <li style="display:flex;align-items:center;gap:7px;">${okIco}<span><strong>${Number(p.max_monthly_executions).toLocaleString()}</strong> Monthly Executions</span></li>
+        <li style="display:flex;align-items:center;gap:7px;">${okIco}<span><strong>${p.retention_days} days</strong> Execution Retention</span></li>
+        <li style="display:flex;align-items:center;gap:7px;">${okIco}<span><strong>${p.max_team_members}</strong> Team Member(s)</span></li>
+        <li style="display:flex;align-items:center;gap:7px;">${okIco}<span>Zero-Knowledge Keypair &amp; Vault</span></li>
+        <li class="${f.schedules ? "" : "locked"}" style="display:flex;align-items:center;gap:7px;">${f.schedules ? okIco : noIco}<span>Schedules &amp; Event Triggers</span></li>
+        <li class="${f.advanced_nodes ? "" : "locked"}" style="display:flex;align-items:center;gap:7px;">${f.advanced_nodes ? okIco : noIco}<span>Loops, Switch &amp; Data Tables</span></li>
+        <li class="${f.ai_nodes ? "" : "locked"}" style="display:flex;align-items:center;gap:7px;">${f.ai_nodes ? okIco : noIco}<span>AI Agents, Tools &amp; Memory</span></li>
+        <li class="${f.team_collab ? "" : "locked"}" style="display:flex;align-items:center;gap:7px;">${f.team_collab ? okIco : noIco}<span>Team Collaboration &amp; RBAC</span></li>
       </ul>
     `;
   }
@@ -418,10 +420,10 @@
       ob.innerHTML = `
         <div>
           <strong>Getting Started with RustFlow</strong>
-          <div class="muted-sm" style="margin-top:4px; display:flex; gap:12px; flex-wrap:wrap;">
-            <span>${wfs.length > 0 ? "&#10003;" : "&#9675;"} Create 1st workflow</span>
-            <span>${stats.total_executions > 0 ? "&#10003;" : "&#9675;"} Run 1st execution</span>
-            <span>${hasKey ? "&#10003;" : "&#9675;"} Generate Zero-Knowledge keypair</span>
+          <div class="muted-sm" style="margin-top:4px; display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span class="material-symbols-outlined" style="font-size:15px;color:${wfs.length > 0 ? "var(--ok)" : "var(--outline)"};">${wfs.length > 0 ? "check_circle" : "radio_button_unchecked"}</span> Create 1st workflow</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span class="material-symbols-outlined" style="font-size:15px;color:${stats.total_executions > 0 ? "var(--ok)" : "var(--outline)"};">${stats.total_executions > 0 ? "check_circle" : "radio_button_unchecked"}</span> Run 1st execution</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;"><span class="material-symbols-outlined" style="font-size:15px;color:${hasKey ? "var(--ok)" : "var(--outline)"};">${hasKey ? "check_circle" : "radio_button_unchecked"}</span> Generate Zero-Knowledge keypair</span>
           </div>
         </div>
         <div style="display:flex; gap:8px;">
@@ -502,7 +504,7 @@
       <div class="milestone-grid">
         ${(gam.milestones || []).map((m) => `
           <div class="milestone-pill ${m.unlocked ? "unlocked" : ""}" title="${esc(m.desc)}">
-            <div style="font-weight:700; font-size:12px;">${m.unlocked ? "&#9733;" : "&#9734;"} ${esc(m.title)}</div>
+            <div style="font-weight:700; font-size:12px; display:flex; align-items:center; gap:5px;"><span class="material-symbols-outlined" style="font-size:15px;color:${m.unlocked ? "var(--cyan)" : "var(--ink-muted)"};">${m.unlocked ? "star" : "star_border"}</span><span>${esc(m.title)}</span></div>
             <div class="muted-sm" style="font-size:11px;">${esc(m.desc)}</div>
           </div>
         `).join("")}
@@ -551,10 +553,10 @@
     const st = data.encryption_status;
 
     $("secStatusKpis").innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Device Keypair</div><div class="kpi-val">${st.user_has_keypair ? "Active" : "Not Set"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Key Fingerprint</div><div class="kpi-val" style="font-size:15px;font-family:var(--mono);">${esc(st.key_fingerprint || "—")}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Workspace Vault</div><div class="kpi-val">${state.unlockedWdek ? "Unlocked" : "Locked"}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Server Crypto</div><div class="kpi-val" style="font-size:14px;">AES-256-GCM + Argon2id</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Device Keypair</span><span class="material-symbols-outlined text-violet">verified_user</span></div><div class="kpi-val">${st.user_has_keypair ? "Active" : "Not Set"}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Key Fingerprint</span><span class="material-symbols-outlined text-cyan">fingerprint</span></div><div class="kpi-val" style="font-size:15px;font-family:var(--mono);">${esc(st.key_fingerprint || "—")}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Workspace Vault</span><span class="material-symbols-outlined ${state.unlockedWdek ? "text-ok" : "text-amber"}">${state.unlockedWdek ? "lock_open" : "lock"}</span></div><div class="kpi-val">${state.unlockedWdek ? "Unlocked" : "Locked"}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Server Crypto</span><span class="material-symbols-outlined text-ok">enhanced_encryption</span></div><div class="kpi-val" style="font-size:15px;">AES-256-GCM + Argon2id</div></div>
     `;
 
     $("secKeyMgmtBody").innerHTML = `
@@ -579,7 +581,7 @@
               <td>v${v.key_version}</td>
               <td style="display:flex;gap:6px;">
                 <button class="btn btn-sm" data-dec-vault="${esc(v.id)}" type="button">Decrypt</button>
-                <button class="btn btn-sm btn-danger" data-del-vault="${esc(v.id)}" type="button">&times;</button>
+                <button class="btn btn-sm btn-danger" data-del-vault="${esc(v.id)}" type="button" title="Delete vault secret"><span class="material-symbols-outlined">delete</span></button>
               </td>
             </tr>
           `).join("")}
@@ -763,10 +765,10 @@
     if ($("billRenewBtn")) $("billRenewBtn").addEventListener("click", async () => { try { await api("/api/billing/renew", { method: "POST" }); toast("Renewed & invoice created"); await loadBillingView(); } catch (err) { toast(err.message, true); } });
 
     $("billingUsageGrid").innerHTML = `
-      <div class="kpi-card"><div class="kpi-label">Active Workflows</div><div class="kpi-val">${u.active_workflows} / ${p.max_active_workflows}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Monthly Runs</div><div class="kpi-val">${u.executions_count} / ${p.max_monthly_executions}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Team Members</div><div class="kpi-val">${u.team_members} / ${p.max_team_members}</div></div>
-      <div class="kpi-card"><div class="kpi-label">Log Retention</div><div class="kpi-val">${p.retention_days} days</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Active Workflows</span><span class="material-symbols-outlined text-violet">account_tree</span></div><div class="kpi-val">${u.active_workflows} / ${p.max_active_workflows}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Monthly Runs</span><span class="material-symbols-outlined text-cyan">play_circle</span></div><div class="kpi-val">${Number(u.executions_count).toLocaleString()} / ${Number(p.max_monthly_executions).toLocaleString()}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Team Members</span><span class="material-symbols-outlined text-amber">group</span></div><div class="kpi-val">${u.team_members} / ${p.max_team_members}</div></div>
+      <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Log Retention</span><span class="material-symbols-outlined text-ok">history</span></div><div class="kpi-val">${p.retention_days} days</div></div>
     `;
 
     $("billingPlansGrid").innerHTML = plans.map((pl) => {
@@ -825,11 +827,11 @@
       state.adminData = data;
       const a = data.analytics;
       $("adminKpiGrid").innerHTML = `
-        <div class="kpi-card"><div class="kpi-label">MRR / ARR</div><div class="kpi-val">${fmtUsd(a.mrr_cents)} / ${fmtUsd(a.arr_cents)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Total Revenue</div><div class="kpi-val">${fmtUsd(a.total_revenue_cents)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Users / Workspaces</div><div class="kpi-val">${a.total_users} / ${a.total_workspaces}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Active Workflows</div><div class="kpi-val">${a.active_workflows} / ${a.total_workflows}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Monthly Runs</div><div class="kpi-val">${a.monthly_executions}</div></div>
+        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">MRR / ARR</span><span class="material-symbols-outlined text-violet">trending_up</span></div><div class="kpi-val">${fmtUsd(a.mrr_cents)} / ${fmtUsd(a.arr_cents)}</div></div>
+        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Total Revenue</span><span class="material-symbols-outlined text-ok">payments</span></div><div class="kpi-val">${fmtUsd(a.total_revenue_cents)}</div></div>
+        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Users / Workspaces</span><span class="material-symbols-outlined text-cyan">group</span></div><div class="kpi-val">${a.total_users} / ${a.total_workspaces}</div></div>
+        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Active Workflows</span><span class="material-symbols-outlined text-amber">account_tree</span></div><div class="kpi-val">${a.active_workflows} / ${a.total_workflows}</div></div>
+        <div class="kpi-card"><div class="kpi-top"><span class="kpi-label">Monthly Runs</span><span class="material-symbols-outlined text-cyan">bolt</span></div><div class="kpi-val">${a.monthly_executions}</div></div>
       `;
       $("adminAccountsWrap").innerHTML = `<table class="data-table"><thead><tr><th>Workspace</th><th>Owner</th><th>Plan</th><th>Usage</th><th>Status</th><th>Action</th></tr></thead><tbody>${data.accounts.map((acc) => `<tr><td><strong>${esc(acc.workspace_name)}</strong></td><td>${esc(acc.owner_email || "—")}</td><td><select class="input-ctrl" style="height:28px;" data-adm-plan="${esc(acc.workspace_id)}">${data.plans.map((p) => `<option value="${esc(p.id)}" ${p.id === acc.plan_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></td><td>${acc.executions_this_month} runs</td><td><span class="badge ${acc.workspace_suspended ? "badge-error" : "badge-ok"}">${acc.workspace_suspended ? "Suspended" : "Active"}</span></td><td><button class="btn btn-sm ${acc.workspace_suspended ? "" : "btn-danger"}" data-adm-suspend="${esc(acc.workspace_id)}" data-next="${!acc.workspace_suspended}" type="button">${acc.workspace_suspended ? "Restore" : "Suspend"}</button></td></tr>`).join("")}</tbody></table>`;
       $("adminAccountsWrap").querySelectorAll("[data-adm-plan]").forEach((sel) => sel.addEventListener("change", async () => { try { await api(`/api/admin/workspaces/${sel.dataset.admPlan}/plan`, { method: "POST", body: JSON.stringify({ plan_id: sel.value }) }); toast("Updated plan"); await loadAdminView(); } catch (err) { toast(err.message, true); } }));
@@ -1235,12 +1237,12 @@
     const studio = document.querySelector(".editor-studio-grid");
     if (studio) studio.classList.remove("lib-collapsed");
     $("nodeLibraryDrawer").classList.remove("hidden");
+    if (innerWidth <= 960) $("nodeLibraryDrawer").classList.add("mobile-open");
     renderNodeLibrary();
     $("nodeSearchInput").focus();
   }
   function closeNodeLibraryDrawer() {
-    const studio = document.querySelector(".editor-studio-grid");
-    if (studio && innerWidth <= 960) $("nodeLibraryDrawer").classList.add("hidden");
+    if (innerWidth <= 960) $("nodeLibraryDrawer").classList.remove("mobile-open");
     state.editor.pendingConnect = null;
   }
   function openAiDrawer() { $("aiAssistDrawer").classList.remove("hidden"); }
@@ -1439,7 +1441,7 @@
       html += `<div class="form-group"><label class="form-label">Field Path</label><input id="${pfx}IfField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label">Operator</label><select id="${pfx}IfOp" class="input-ctrl full">${["equals", "not_equals", "exists", "not_exists", "contains", "gt", "lt"].map((o) => `<option value="${o}" ${op === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Expected Value</label><input id="${pfx}IfVal" class="input-ctrl full" type="text" value="${esc(valStr)}" /></div>`;
     } else if (node.type === "switch") {
       const cases = Array.isArray(cfg.cases) ? cfg.cases : [];
-      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="${pfx}SwField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label"><span>Cases</span><button id="${pfx}SwAdd" class="btn btn-sm" type="button">+ Case</button></label>${cases.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;"><input class="input-ctrl full" data-sw-case="${i}" value="${esc(c?.value ?? "")}" /><button class="btn btn-sm btn-danger" data-sw-del="${i}" type="button">&times;</button></div>`).join("")}</div>`;
+      html += `<div class="form-group"><label class="form-label">Field Path</label><input id="${pfx}SwField" class="input-ctrl full" type="text" value="${esc(cfg.field || "")}" /></div><div class="form-group"><label class="form-label"><span>Cases</span><button id="${pfx}SwAdd" class="btn btn-sm" type="button">+ Case</button></label>${cases.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;"><input class="input-ctrl full" data-sw-case="${i}" value="${esc(c?.value ?? "")}" /><button class="btn btn-sm btn-danger" data-sw-del="${i}" type="button"><span class="material-symbols-outlined">delete</span></button></div>`).join("")}</div>`;
     } else if (node.type === "loop_items") html += `<div class="form-group"><label class="form-label">Array Path</label><input id="${pfx}LoopPath" class="input-ctrl full" type="text" value="${esc(cfg.items_path || "items")}" /></div><div class="form-group"><label class="form-label">Batch Size</label><input id="${pfx}LoopBatch" class="input-ctrl full" type="number" min="1" max="50" value="${Number(cfg.batch_size ?? 1)}" /></div>`;
     else if (node.type === "delay") html += `<div class="form-group"><label class="form-label">Delay (ms)</label><input id="${pfx}DelayMs" class="input-ctrl full" type="number" min="0" max="10000" value="${Number(cfg.ms ?? 500)}" /></div>`;
     else if (node.type === "data_table") html += `<div class="form-group"><label class="form-label">Table Name</label><input id="${pfx}TblName" class="input-ctrl full" type="text" value="${esc(cfg.table_name || "")}" /></div><div class="form-group"><label class="form-label">Operation</label><select id="${pfx}TblOp" class="input-ctrl full">${["insert", "list", "find", "delete"].map((o) => `<option value="${o}" ${(cfg.operation || "insert") === o ? "selected" : ""}>${o}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Config JSON</label><textarea id="${pfx}TblCfg" class="code-textarea">${esc(JSON.stringify(cfg, null, 2))}</textarea></div>`;
@@ -1701,7 +1703,7 @@
     if (activeTbl) {
       state.selectedTableId = activeTbl.id;
       const rows = await api(`/api/tables/${activeTbl.id}/rows`);
-      $("tableRowsWrap").innerHTML = `<div class="panel-card-head"><h3>Rows: ${esc(activeTbl.name)}</h3><button id="insertRowBtn" class="btn btn-sm btn-primary" type="button">+ Insert Row</button></div>${rows.length ? `<table class="data-table"><thead><tr><th>Data JSON</th><th>Created</th><th>Action</th></tr></thead><tbody>${rows.map((r) => `<tr><td><code>${esc(JSON.stringify(r.data))}</code></td><td class="muted-sm">${esc(r.created_at)}</td><td><button class="btn btn-sm btn-danger" data-del-row="${esc(r.id)}" type="button">&times;</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state">No rows yet.</div>`}`;
+      $("tableRowsWrap").innerHTML = `<div class="panel-card-head"><h3>Rows: ${esc(activeTbl.name)}</h3><button id="insertRowBtn" class="btn btn-sm btn-primary" type="button"><span class="material-symbols-outlined">add</span>Insert Row</button></div>${rows.length ? `<table class="data-table"><thead><tr><th>Data JSON</th><th>Created</th><th>Action</th></tr></thead><tbody>${rows.map((r) => `<tr><td><code>${esc(JSON.stringify(r.data))}</code></td><td class="muted-sm">${esc(r.created_at)}</td><td><button class="btn btn-sm btn-danger" data-del-row="${esc(r.id)}" type="button"><span class="material-symbols-outlined">delete</span></button></td></tr>`).join("")}</tbody></table>` : `<div class="empty-state"><span class="material-symbols-outlined empty-ico">table_rows</span><div>No rows yet.</div></div>`}`;
       $("insertRowBtn").addEventListener("click", () => {
         openDialog(`Insert Row into ${activeTbl.name}`, `<div class="form-group"><label class="form-label">Row JSON</label><textarea id="dlgRowJson" class="code-textarea">{"name":"Ada","status":"active"}</textarea></div><button id="dlgRowSave" class="btn btn-primary btn-block" type="button">Insert</button>`);
         $("dlgRowSave").addEventListener("click", async () => { try { await api(`/api/tables/${activeTbl.id}/rows`, { method: "POST", body: JSON.stringify({ data: JSON.parse($("dlgRowJson").value) }) }); closeDialog(); toast("Inserted"); await loadTablesView(); } catch (err) { toast(err.message, true); } });
@@ -1937,8 +1939,8 @@
 
   $("canvasViewport").addEventListener("pointerdown", (e) => {
     hideContextMenu();
-    if (e.target.closest(".graph-node") || e.target.closest(".canvas-hud") || e.target.closest(".canvas-minimap") || e.target.closest(".node-library-drawer") || e.target.closest(".wire-ctrl-g")) return;
-    state.editor.selectedNodeId = null; state.editor.selectedWireId = null; renderNodeSelectionClasses(); renderEditorWires(); renderMinimap();
+    if (e.target.closest(".graph-node") || e.target.closest(".sticky-note-card") || e.target.closest(".canvas-bottom-overlay") || e.target.closest(".studio-left-rail") || e.target.closest(".ai-float-drawer") || e.target.closest(".wire-ctrl-g")) return;
+    state.editor.selectedNodeId = null; state.editor.selectedWireId = null; renderNodeSelectionClasses(); renderEditorWires(); renderMinimap(); renderRightInspector();
     $("canvasViewport").classList.add("panning");
     const sx = e.clientX, sy = e.clientY, ox = state.editor.panX, oy = state.editor.panY;
     const onMove = (ev) => { state.editor.panX = ox + (ev.clientX - sx); state.editor.panY = oy + (ev.clientY - sy); updateCanvasTransform(); };
